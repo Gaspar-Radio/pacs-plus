@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PACS LADI - Plus (visual, pesquisa e calculadoras)
 // @namespace    http://tampermonkey.net/
-// @version      1.64.0
+// @version      1.65.0
 // @description  Substitui o Stylus, o “AM2 - Otimizar textos e colunas” e o “AM2 - Recolher painel de série única” por ajustes liga/desliga que localizam colunas e campos pelo NOME (não pela posição), + pesquisa rápida (Radiopaedia, e-Anatomy, Radiology Assistant…), links rápidos, calculadoras radiológicas, monitor de TC urgente e aviso de chegada do 1º paciente de US (ntfy).
 // @author       Dr. Gabriel Gaspar
 // @match        *://pacs.ladi.org.br/*
@@ -50,7 +50,7 @@
         ['barraUnica', 'Barra única no topo', 'Agenda, Plus e Anamnese TC lado a lado na barra do PACS (sem cobrir o logo nem uns aos outros) + avisos: nuvem da Agenda e TC urgente'],
         ['temaGrafite', 'Tema grafite no laudo', 'Moldura e barra do editor em cinza-escuro, coerentes com o tema escuro do PACS. O “papel” (normal / suave / escuro) troca no botão ◐ da barra única ou em ⚙️ Ajustes. Só a tela: a impressão não muda'],
         ['laudoBotoes', 'Laudo: linha de botões enxuta', 'Oculta Gravar áudio, Ass. Única/Dupla e os botões Assinar, Analisar e Pré-Laudo; alinha Padrão, Anexos, Visualizar, Imprimir e Resultado crítico numa linha só'],
-        ['revisaoIA', 'Laudo: 🛡 Revisar (regras + IA)', 'Botão na barra do editor: regras fixas + Jev (checklist com probabilidade) + Claude Opus 5.5 (ou Sonnet) + Gemini 4 Argon, procuram incompatibilidades (lado, sexo, corpo × conclusão, medidas/unidades, contraste, padrão do serviço…). ✍ Corrigir propõe antes → depois (conta: o Plus; frase/lado: Sonnet; diagnóstico: Opus) e só altera ao clicar Aplicar. Usa o login da Agenda'],
+        ['revisaoIA', 'Laudo: 🛡 Revisar (regras + IA)', 'Botão na barra do editor: regras fixas + Jev (checklist com probabilidade) + Claude Opus 5.5 (ou Sonnet) + Gemini 4 Hydrogen, procuram incompatibilidades (lado, sexo, corpo × conclusão, medidas/unidades, contraste, padrão do serviço…). ✍ Corrigir propõe antes → depois (conta: o Plus; frase/lado: Sonnet; diagnóstico: Opus) e só altera ao clicar Aplicar. Usa o login da Agenda'],
         ['rodapeCompacto', 'Rodapé da lista compacto', 'Linha “Linhas por página / 1-50 de …” com 30 px de altura (antes ~60 px)'],
         ['zoomPdf', 'Laudo impresso (PDF) já abre com zoom', 'Ao clicar em Imprimir, a aba do PDF abre no zoom escolhido em ⚙️ Ajustes (padrão 110%) em vez de 100%. Só a visualização: o papel impresso não muda'],
         ['zoomLaudo', 'Laudo: zoom só da folha (A− 120% A+)', 'Controle na barra do editor: aumenta ou diminui só o texto da folha do laudo (90–160%), salvo neste computador. Só a tela: a impressão não muda'],
@@ -3452,8 +3452,12 @@ ${c.texto}`;
     // calado → o Plus percebe (modelo devolvido ≠ pedido e sem lista de falhas) e volta a pedir o 3.8 Flash até recarregar a página.
     const REV_MASTER_TXT = '\nVocê é o REVISOR MASTER (última instância, acima do sênior): leia o laudo inteiro, confira cada número, classificação e conduta, e aponte SÓ o que é erro de verdade — falso alarme custa tempo do médico.';
     const GEMINI_REVISOR = 'gemini-4-hydrogen'; // v1.62.0: o 3.8 Flash saiu de vez (substituído pelo Hydrogen em 12/11)
-    const GEMINI_MASTERS = { argon: 'gemini-4-argon', carbon: 'gemini-4-carbon' }; // v1.51: Carbon entra em teste ao lado do Argon
-    const geminiNome = m => /carbon/.test(m || '') ? 'Gemini 4 Carbon' : /argon/.test(m || '') ? 'Gemini 4 Argon' : /hydrogen/.test(m || '') ? 'Gemini 4 Hydrogen' : /3\.8/.test(m || '') ? 'Gemini 3.8 Flash' : /3\.6/.test(m || '') ? 'Gemini 3.6 Flash' : 'Gemini';
+    // v1.65.0 (03/12/2026) — Gemini 4 Neon no lugar do Argon como Master manual. O Google descontinuou o Argon: a partir de
+    // 15/12/2026 o pedido a gemini-4-argon é atendido pelo Carbon, ao preço do Carbon (o botão “Argon” viraria um segundo Carbon).
+    // A chave interna continua 'argon' (registros antigos, cores e histórico de achados seguem válidos); só o modelo e o nome mudam.
+    // Exige o ia-proxy v26 (gemini-4-neon na lista do servidor).
+    const GEMINI_MASTERS = { argon: 'gemini-4-neon', carbon: 'gemini-4-carbon' }; // v1.51: Carbon ao lado do Argon; v1.65.0: Argon → Neon
+    const geminiNome = m => /carbon/.test(m || '') ? 'Gemini 4 Carbon' : /neon/.test(m || '') ? 'Gemini 4 Neon' : /argon/.test(m || '') ? 'Gemini 4 Argon' : /hydrogen/.test(m || '') ? 'Gemini 4 Hydrogen' : /3\.8/.test(m || '') ? 'Gemini 3.8 Flash' : /3\.6/.test(m || '') ? 'Gemini 3.6 Flash' : 'Gemini';
     const geminiChamar = (c, modelo, nivel, extra) => iaProxy({ acao: 'gemini', modelo, system: revSistema(c, extra || ''), parts: [{ text: revMensagem(c) }],
         generationConfig: { responseMimeType: 'application/json', responseSchema: REV_SCHEMA_GEMINI, temperature: 0, thinkingConfig: { thinkingLevel: nivel } } }); // v1.32.1: revisor comum em low (padrão medium = lento)
     function geminiResultado(d, fonte, t0) {
@@ -5618,7 +5622,7 @@ ${revOpcoesAbertas ? `<div class="pr-cfgbox"><label title="Revisa sozinho 3 s de
 <label title="Gemini 4 Hydrogen como revisor extra independente (API paga)"><input type="checkbox" id="pr-gemini" ${rc.gemini ? 'checked' : ''}> + Gemini</label>
 <label title="Grok 4.7 (xAI) como revisor extra independente — em teste"><input type="checkbox" id="pr-grok" ${rc.grok ? 'checked' : ''}> + Grok${grokSemChave ? ' <small>(sem chave)</small>' : ''}</label></div>` : ''}
 ${r.revisor === 'opus' ? '' : `<label title="Chama o Opus 5.5 sozinho em laudo extenso (> ${REV_EXTENSO} caracteres) ou quando as IAs discordam num item grave"><input type="checkbox" id="pr-opus-auto" ${rc.opusAuto ? 'checked' : ''}> Sênior automático</label>`}
-<span style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;"><button class="pr-b sec" id="pr-opus" ${r.ativos.includes('opus') ? 'disabled' : ''} title="Revisão sênior com Claude Opus 5.5 (mais lento e mais caro)">🎓 Sênior (Opus)</button><span class="pr-mst" title="Revisor MASTER (última instância) — só roda quando você clica; os achados entram na lista com o selo do modelo">👑 Master:${[['fable', 'Fable', 'Claude Fable 5.2 (esforço médio), acima do Opus — ≈ 2× o custo do Opus, ~10–30 s'], ['argon', 'Argon', 'Gemini 4 Argon (raciocínio médio) — segunda opinião de outra família de modelo, ~5–20 s. Só sob pedido: preço dobra em 01/12/2026'], ['carbon', 'Carbon', 'Gemini 4 Carbon (raciocínio médio) — o mais forte e o mais caro do Google; use só em laudo complexo, ~5–20 s']].map(([m, n, t]) => `<button class="pr-b sec" id="pr-${m}" ${r.ativos.includes(m) && (r.res[m] || !r.err[m]) ? 'disabled' : ''} title="${t}">${n}</button>`).join('')}</span><button class="pr-b sec" id="pr-de-novo">🔄 Revisar novamente</button></span>
+<span style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;"><button class="pr-b sec" id="pr-opus" ${r.ativos.includes('opus') ? 'disabled' : ''} title="Revisão sênior com Claude Opus 5.5 (mais lento e mais caro)">🎓 Sênior (Opus)</button><span class="pr-mst" title="Revisor MASTER (última instância) — só roda quando você clica; os achados entram na lista com o selo do modelo">👑 Master:${[['fable', 'Fable', 'Claude Fable 5.2 (esforço médio), acima do Opus — ≈ 2× o custo do Opus, ~10–30 s'], ['argon', 'Neon', 'Gemini 4 Neon (raciocínio médio) — segunda opinião de outra família de modelo, mais rápido e mais barato que o Carbon, ~5–20 s. Só sob pedido (substitui o Argon, descontinuado pelo Google em 15/12/2026)'], ['carbon', 'Carbon', 'Gemini 4 Carbon (raciocínio médio) — o mais forte e o mais caro do Google; use só em laudo complexo, ~5–20 s']].map(([m, n, t]) => `<button class="pr-b sec" id="pr-${m}" ${r.ativos.includes(m) && (r.res[m] || !r.err[m]) ? 'disabled' : ''} title="${t}">${n}</button>`).join('')}</span><button class="pr-b sec" id="pr-de-novo">🔄 Revisar novamente</button></span>
 <div class="pr-log">Vermelho = grave · borda dupla = mais de uma fonte · Jev = probabilidade de erro (0–1); “provável falso alarme” = só uma IA apontou e o Jev discorda. A IA pode errar: a decisão é sua.</div></div>`;
         p.querySelector('.pr-x:not(.pr-min)').onclick = fecharRevisao;
         p.querySelector('.pr-min').onclick = () => { r.min = true; renderRevisao(); };
@@ -5707,7 +5711,7 @@ ${r.revisor === 'opus' ? '' : `<label title="Chama o Opus 5.5 sozinho em laudo e
         gemini: { nome: 'Gemini', fn: c => revGemini(c) },
         opus: { nome: 'Opus', fn: c => revOpus(c) },
         fable: { nome: 'Fable', fn: c => revFable(c) },
-        argon: { nome: 'Argon', fn: c => revArgon(c) },
+        argon: { nome: 'Neon', fn: c => revArgon(c) }, // v1.65.0: chave interna mantida; o modelo é o Gemini 4 Neon
         parecer: { nome: 'Hydrogen', fn: c => revParecer(c) },
         carbon: { nome: 'Carbon', fn: c => revCarbon(c) },
         grok: { nome: 'Grok', fn: c => revGrok(c) }
