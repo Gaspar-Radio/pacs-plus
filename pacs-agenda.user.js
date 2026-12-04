@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PACS LADI - Agenda Operacional Master
 // @namespace    http://tampermonkey.net/
-// @version      9.10.1
+// @version      9.10.2
 // @description  Agenda integrada ao PACS (chegada pela hora da ficha, atendimento pela chegada das imagens, encaixe automático, contagem de pacientes/procedimentos), vagas da escala × agenda (com reconstrução do histórico da Prefeitura: planilha × PACS), painel financeiro pela produção, aba de saídas e anotações por paciente, sincronização Supabase blindada (fila offline, URL/chave saneadas, erros visíveis), LOGIN por e-mail/senha (Supabase Auth, sessão renovada sozinha), IA pela nuvem (chaves só no Supabase, com as chaves locais de reserva), TEMPO REAL entre os computadores (Realtime, com polling de reserva), envio forçado de todo o histórico local, Analytics de No-Show e espera pelas views da nuvem, No-Show por convênio e por horário, Dark Mode, Zoom, OCR de prints/PDF com Claude (Gemini reserva), importação automática da planilha da Prefeitura e Consulta de escalas/POPs.
 // @author       Dr. Gabriel Gaspar
 // @match        *://pacs.ladi.org.br/*
@@ -1027,6 +1027,15 @@
             if (contidos === menor.length) tok = Math.max(tok, menor.length >= 3 ? 0.95 : 0.85);
             else if (contidos / menor.length >= 0.67) tok = Math.max(tok, 0.8);
         }
+        // v9.10.2 — letra trocada/faltando em uma palavra ("ULIAM" × "UILIAM") junto com sobrenome faltando: o nome
+        // inteiro fica com nota baixa e virava ENCAIXE sem pergunta. Se TODAS as palavras do nome menor existem no maior,
+        // aceitando 1 letra de diferença por palavra (palavras de 4+ letras), a nota vai para a faixa de CONFIRMAÇÃO
+        // (0,80 — nunca automático).
+        if (tok < PACS_LINK_ASK && tx.length >= 2 && ty.length >= 2) {
+            const quase = (p, q) => p === q || (Math.min(p.length, q.length) >= 4 && Math.abs(p.length - q.length) <= 1 && levenshtein(p, q) <= 1);
+            const [menor, maior] = tx.length <= ty.length ? [tx, ty] : [ty, tx];
+            if (quase(menor[0], maior[0]) && menor.every(t => maior.some(m => quase(t, m)))) tok = Math.max(tok, 0.8);
+        }
         return Math.max(lev, tok);
     }
 
@@ -1620,7 +1629,7 @@
             </button>`).join('') || '<div style="opacity:.7; padding:8px 0;">Nenhuma linha da agenda disponível neste dia.</div>';
         ov.innerHTML = `
             <div style="background:${dark ? '#1e293b' : '#f8fafc'}; color:${dark ? '#e2e8f0' : '#0f172a'}; width:min(520px, 94vw); max-height:84vh; overflow:auto; border-radius:10px; padding:14px 16px; box-shadow:0 10px 40px rgba(0,0,0,.4); font-size:12.5px;">
-                <div style="font-weight:800; font-size:14px; margin-bottom:4px;">🔗 Mesclar encaixe com a agenda</div>
+                <div style="font-weight:800; font-size:14px; margin-bottom:4px;">🔗 Vincular encaixe a um paciente da agenda</div>
                 <div style="margin-bottom:8px; opacity:.85;">Encaixe <b>${escapeHtml(normalizeTime(enc.hora))}</b> · <b>${escapeHtml(enc.paciente)}</b> · ${escapeHtml(enc.exame)}<br>
                 Escolha a linha da agenda que é a mesma pessoa. Fica o horário/exame da agenda${enc.pacsPacienteId > 0 ? ', com o <b>nome do PACS</b>' : ''}, a chegada e o atendimento; o encaixe é apagado.</div>
                 ${linhas}
@@ -3237,7 +3246,8 @@
             const sug = sugestaoFusao(item, agendaDatabase[selectedDate] || []);
             const origemTxt = item.origem === 'encaixe_pacs' ? 'Encaixe criado automaticamente a partir do PACS' : 'Encaixe lançado à mão';
             if (sug) badges += `<span class="badge-base badge-enc badge-fusao" data-action="fundir" data-id="${escapeHtml(item.id)}" title="${escapeHtml(`${origemTxt}. Parece ser ${sug.r.paciente} (${normalizeTime(sug.r.hora)}) da agenda — ${Math.round(sug.score * 100)}%. Clique para mesclar.`)}">ENCAIXE 🔗?</span>`;
-            else if (item.origem === 'encaixe_pacs') badges += `<span class="badge-base badge-enc" data-action="fundir" data-id="${escapeHtml(item.id)}" style="cursor:pointer;" title="${origemTxt}. Clique para mesclar com uma linha da agenda.">ENCAIXE</span>`;
+            // v9.10.2 — o vínculo manual já existia no clique do selo, mas nada indicava; agora o selo mostra 🔗 (também no encaixe lançado à mão)
+            else badges += `<span class="badge-base badge-enc" data-action="fundir" data-id="${escapeHtml(item.id)}" style="cursor:pointer;" title="${origemTxt}. Clique para VINCULAR a um paciente da agenda (é a mesma pessoa).">ENCAIXE 🔗</span>`;
         }
         if (item.nomeOrigem && normName(item.nomeOrigem) !== normName(item.paciente)) badges += `<span class="badge-base badge-nome" title="Na ${item.origem === 'prefeitura_planilha' ? 'planilha da Prefeitura' : item.origem === 'spdata_pdf' ? 'agenda do SPDATA' : 'origem'} estava: ${escapeHtml(item.nomeOrigem)}">≈</span>`;
         if (item.removidoOrigemEm && item.status !== 'cancelado') badges += `<span class="badge-base badge-saiu" title="Não veio mais na ${item.origem === 'prefeitura_planilha' ? 'planilha da Prefeitura' : 'importação mais recente'} (${fmtBR(String(item.removidoOrigemEm).slice(0, 10))}). Confirme se o paciente foi desmarcado.">⚠ SAIU</span>`;
