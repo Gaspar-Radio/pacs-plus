@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PACS LADI - Plus (visual, pesquisa e calculadoras)
 // @namespace    http://tampermonkey.net/
-// @version      1.66.0
+// @version      1.67.0
 // @description  Substitui o Stylus, o “AM2 - Otimizar textos e colunas” e o “AM2 - Recolher painel de série única” por ajustes liga/desliga que localizam colunas e campos pelo NOME (não pela posição), + pesquisa rápida (Radiopaedia, e-Anatomy, Radiology Assistant…), links rápidos, calculadoras radiológicas, monitor de TC urgente e aviso de chegada do 1º paciente de US (ntfy).
 // @author       Dr. Gabriel Gaspar
 // @match        *://pacs.ladi.org.br/*
@@ -42,6 +42,7 @@
         ['filtroLista', 'Lista: filtro por exame e por situação', 'Botão de filtro no título das colunas Exame e Situação: mostra só os tipos de exame (ou situações) escolhidos, entre os que estão na lista. O paciente aparece sempre inteiro e urgente nunca é escondido. Não muda o filtro do PACS nem a ordem'],
         ['situacaoRapida', 'Lista: trocar situação no clique', 'Clique na Situação (Aberto / Digitado / Revisar) da lista principal para trocar entre elas sem abrir o laudo. Liberado não muda'],
         ['contarSeries', 'Lista: 🖼 nº de séries nas TCs de laudo conjunto', 'TC do mesmo paciente no mesmo dia (ex.: abdome superior + inferior), em qualquer situação (inclusive liberada): pare o mouse na linha e o 👁 de cada código mostra quantas séries de imagem recebeu — cinza = só o scout, verde = o que tem o volume. Nos históricos (janela 🕘 e dentro do laudo) vale para qualquer exame com imagem. Só consulta quando você para o mouse (o PACS registra no log do exame como acesso às imagens)'],
+        ['listaAuto', 'Lista: atualização automática', 'A lista de exames se atualiza sozinha (a cada 1 min; dá para mudar) quando você não está mexendo: nunca com janela ou menu aberto, exame selecionado, filtro ainda não pesquisado ou nos 15 s depois do último movimento. Na barra do topo, ⟳ mostra há quanto tempo a lista foi carregada; clique para atualizar agora, pausar ou mudar o intervalo. Exame que entrou fica com uma barra verde por 1 minuto'],
         ['listaLeve', 'Lista leve (desempenho)', 'Evita travamento na lista: o prazo só é regravado quando o minuto ou a cor mudam (em vez de a cada segundo), a página volta a 50 exames ao sair do Plantão e o contador do 🕘 só roda em listas de até 100 linhas. O que aparece na coluna Prazo não muda'],
         ['historicoLista', 'Lista: 🕘 histórico do paciente', 'Ícone 🕘 em cada exame da lista principal: abre o histórico do paciente (imagens, imprimir, ler o laudo e comentários) sem abrir o laudo'],
         ['historicoAcoes', 'Histórico: anexos, comentários e anamnese', 'Em cada exame anterior aparecem 📎 Anexos (só leitura), 💬 Comentários e 📄 Anamnese, com as mesmas cores da lista principal'],
@@ -159,6 +160,8 @@
         if (!Array.isArray(c.ocultarLista.mods)) c.ocultarLista.mods = [];
         c.ocultarLista.mods = c.ocultarLista.mods.filter(m => m === 'CT' || m === 'US'); // v1.39: RX e Outros saíram do 👁 (não ficam ocultos sem botão)
         c.plantao = Object.assign({ on: false, ontem: false }, c.plantao || {});
+        c.autoLista = Object.assign({ seg: 60, pausa: false }, c.autoLista || {}); // v1.67
+        if (![30, 60, 120, 300].includes(c.autoLista.seg)) c.autoLista.seg = 60;
         if (typeof c.ckOcultar !== 'string') c.ckOcultar = CK_OCULTAR_PADRAO;
         if (!c.ckMig1181) { c.ckOcultar = c.ckOcultar.split('\n').filter(x => x.trim() !== 'Quebra de página').join('\n'); c.ckMig1181 = true; }
         // v1.63.2 (pedido 25/11/2026): Tachado sai da barra — uma vez só; se o usuário apagar a linha em ⚙️ Ajustes, o botão volta
@@ -6471,10 +6474,16 @@ ${r.revisor === 'opus' ? '' : `<label title="Chama o Opus 5.5 sozinho em laudo e
             plxBusy = false;
         }
         const atual = componenteLista(); if (!atual || atual.exames !== comp.exames || !plantaoAtivo()) return;
+        plantaoExtrasJa(comp);
+        plxArr = comp.exames;
+    }
+    // parte síncrona (só com o que já está em memória) — também usada logo após a atualização automática (v1.67),
+    // para os extras não sumirem por 1–2 s a cada recarga
+    function plantaoExtrasJa(comp) {
+        if (!comp || !Array.isArray(comp.exames) || !cfg.master || !plantaoAtivo() || (comp.page && comp.page > 1) || !plxRows.length) return;
         const tem = new Set(comp.exames.map(x => x && x.exa_codigo));
         const add = plxRows.filter(x => !tem.has(x.exa_codigo)).map(x => Object.assign({}, x, { __ppExtra: true }));
         if (add.length) comp.exames.unshift(...add);
-        plxArr = comp.exames;
     }
     function plantaoDock() {
         const d = document.getElementById('pp-dock');
@@ -6509,6 +6518,163 @@ ${r.revisor === 'opus' ? '' : `<label title="Chama o Opus 5.5 sozinho em laudo e
 #pp-dock .ppd-plantao .pl-ontem { padding: 1px 4px; border-radius: 9px; border: 1px solid #6ee7b7; color: #d1fae5; font-size: 10.5px; }
 #pp-dock .ppd-plantao .pl-ontem.on { background: #fbbf24; border-color: #fbbf24; color: #1f2937; }`);
 
+    // [AL-INI] v1.67.0 — Lista: atualização automática (pedido de 04/12/2026).
+    // Refaz a MESMA consulta que está na tela (comp.getExames, com o filtro e a página atuais) quando ninguém está
+    // mexendo. Nunca atualiza com janela/menu aberto, exame selecionado, filtro alterado e ainda não pesquisado, aba
+    // escondida ou nos 15 s depois do último movimento. Erro de rede não abre o aviso do PACS: espera e tenta depois.
+    // Se as linhas mudarem de lugar, o clique dado em até 0,7 s é ignorado (evita abrir o paciente da linha vizinha).
+    const AL_OPCOES = [30, 60, 120, 300], AL_OCIOSO_MS = 15000, AL_GUARDA_MS = 700, AL_NOVO_MS = 60000;
+    const AL_TXT = {
+        uso: 'esperando você parar de mexer (15 s)', dialogo: 'há uma janela aberta', menu: 'há um menu aberto',
+        selecao: 'há exames selecionados', filtro: 'o filtro foi alterado e ainda não foi pesquisado', oculta: 'a aba não está à vista',
+        offline: 'sem internet', carregando: 'a lista está carregando', espera: 'o PACS não respondeu; nova tentativa em instantes'
+    };
+    let alArr = null, alEm = 0, alSig = '', alUso = Date.now(), alRodando = false, alFalhas = 0, alProx = 0, alMudouEm = 0,
+        alNovos = new Set(), alNovosAte = 0, alMot = '', alAvisoEm = 0;
+    const alCfg = () => cfg.autoLista || { seg: 60, pausa: false };
+    const alAssin = comp => { try { return JSON.stringify([comp.filtro, comp.page, comp.itemsPerPage]); } catch (e) { return ''; } };
+    // decisão pura (testável): '' = pode atualizar agora; senão, o motivo de não atualizar
+    function alMotivo(e) {
+        if (!e.ligado) return 'desligado';
+        if (e.pausa) return 'pausa';
+        if (!e.lista) return 'fora';
+        if (e.idadeMs < e.intervaloMs) return 'cedo';
+        if (e.esperaMs > 0) return 'espera';
+        if (!e.visivel) return 'oculta';
+        if (!e.online) return 'offline';
+        if (e.carregando) return 'carregando';
+        if (e.dialogo) return 'dialogo';
+        if (e.menu) return 'menu';
+        if (e.selecionados) return 'selecao';
+        if (e.filtroMudou) return 'filtro';
+        if (e.ociosoMs < AL_OCIOSO_MS) return 'uso';
+        return '';
+    }
+    function alEstado(comp, agora) {
+        const c = alCfg();
+        return {
+            ligado: !!on('listaAuto'), pausa: !!c.pausa, lista: !!comp && !ehViewer(),
+            idadeMs: agora - alEm, intervaloMs: (c.seg || 60) * 1000, esperaMs: alProx - agora,
+            visivel: !document.hidden, online: navigator.onLine !== false,
+            carregando: alRodando || !!(comp && (comp.loadingDataTableExames || comp.overlay)),
+            dialogo: !!document.querySelector('.v-dialog__content--active, .swal2-container'),
+            menu: !!(comp && (comp.showMenu || comp.menuColunas)) || !!document.querySelector('.menuable__content__active, #pp-al-menu, #pp-fl-menu, #pp-sit-menu, #pp-lp, #pp-panel.open'),
+            selecionados: !!(comp && Array.isArray(comp.examesSelecionado) && comp.examesSelecionado.length),
+            filtroMudou: !!comp && alAssin(comp) !== alSig, ociosoMs: agora - alUso
+        };
+    }
+    function alRotulo(ms) { const m = Math.floor(ms / 60000); return m < 1 ? 'agora' : `há ${m} min`; }
+    // manual = clique em "Atualizar agora": mesma chamada, mas o erro aparece (aviso do próprio PACS)
+    async function alAtualizar(comp, manual) {
+        if (alRodando || !comp || typeof comp.getExames !== 'function') return 'ocupado';
+        alRodando = true;
+        const antes = comp.exames.map(x => x && x.exa_codigo), sig = alAssin(comp), orig = comp.$swal;
+        const desc = Object.getOwnPropertyDescriptor(comp, '$swal'); // no PACS vem do protótipo (desc = undefined)
+        let falhou = false, trocou = false;
+        try {
+            if (!manual && orig) {
+                Object.defineProperty(comp, '$swal', { configurable: true, writable: true, value: new Proxy(orig, { get(t, k) { return k === 'error' ? () => { falhou = true; } : Reflect.get(t, k); } }) });
+                trocou = true;
+            }
+            await comp.getExames();
+        } catch (e) { falhou = true; }
+        finally { if (trocou) { try { if (desc) Object.defineProperty(comp, '$swal', desc); else delete comp.$swal; } catch (e) { /* segue */ } } alRodando = false; }
+        if (falhou) { alFalhas++; alProx = Date.now() + Math.min(10, 2 ** alFalhas) * 60000; return 'falha'; }
+        alFalhas = 0; alProx = 0;
+        try { plantaoExtrasJa(comp); } catch (e) { /* o plantaoTick recoloca */ }
+        alArr = comp.exames; alEm = Date.now(); alSig = alAssin(comp);
+        if (alSig === sig) {
+            const depois = comp.exames.map(x => x && x.exa_codigo), tinha = new Set(antes);
+            if (depois.some((c, i) => i < antes.length && c !== antes[i])) alMudouEm = Date.now();
+            const novos = depois.filter(c => !tinha.has(c));
+            if (novos.length) { alNovos = new Set(novos); alNovosAte = Date.now() + AL_NOVO_MS; }
+        }
+        try { alPintarNovos(comp); } catch (e) { /* enfeite */ }
+        return 'ok';
+    }
+    function alPintarNovos(comp) {
+        const f = findListTable(); if (!f) return;
+        const vale = Date.now() < alNovosAte && alNovos.size;
+        const linhas = [...f.t.querySelectorAll('tbody > tr')], casa = comp && linhas.length === comp.exames.length;
+        linhas.forEach((tr, i) => {
+            const q = !!(vale && casa && comp.exames[i] && alNovos.has(comp.exames[i].exa_codigo));
+            if (tr.hasAttribute('data-pp-novo') !== q) tr.toggleAttribute('data-pp-novo', q);
+        });
+        if (!vale && alNovos.size) alNovos = new Set();
+    }
+    function alChip(comp) {
+        const d = document.getElementById('pp-dock');
+        let b = document.getElementById('ppd-auto');
+        if (!d || !comp || !on('listaAuto') || !findListTable()) { if (b) b.remove(); const m = document.getElementById('pp-al-menu'); if (m) m.remove(); return; }
+        if (!b) {
+            b = document.createElement('span'); b.id = 'ppd-auto'; b.className = 'ppd-auto';
+            b.addEventListener('click', e => { e.stopPropagation(); alMenu(); });
+            const ref = document.getElementById('ppd-zlista'); if (ref && ref.parentElement === d) d.insertBefore(b, ref); else d.appendChild(b);
+        }
+        const c = alCfg(), agora = Date.now(), idade = agora - alEm, nNovos = agora < alNovosAte ? alNovos.size : 0;
+        const atrasada = idade > (c.seg || 60) * 1000 + 30000;
+        let txt, cls, tit;
+        if (c.pausa) { txt = '⏸ lista pausada'; cls = 'pausa'; tit = `Atualização automática pausada. Lista carregada ${alRotulo(idade)}. Clique para retomar ou atualizar agora.`; }
+        else if (alFalhas && alProx > agora) { txt = '⟳ sem resposta'; cls = 'erro'; tit = `O PACS não respondeu na última atualização. Nova tentativa em ${Math.max(1, Math.ceil((alProx - agora) / 60000))} min. Clique para atualizar agora.`; }
+        else if (nNovos) { txt = `⟳ +${nNovos} novo${nNovos > 1 ? 's' : ''}`; cls = 'novo'; tit = `${nNovos} exame(s) entraram na lista na última atualização (marcados com a barra verde por 1 minuto).`; }
+        else { txt = `⟳ ${alRotulo(idade)}`; cls = atrasada ? 'pausa' : ''; tit = `Lista atualizada ${alRotulo(idade)}. Atualiza sozinha a cada ${c.seg < 60 ? c.seg + ' s' : (c.seg / 60) + ' min'} quando você não está mexendo.${atrasada && AL_TXT[alMot] ? ' Agora não atualizou porque ' + AL_TXT[alMot] + '.' : ''} Clique para opções.`; }
+        if (b.textContent !== txt) b.textContent = txt;
+        cls = 'ppd-auto' + (cls ? ' ' + cls : ''); if (b.className !== cls) b.className = cls;
+        if (b.title !== tit) b.title = tit;
+    }
+    function alMenu() {
+        let m = document.getElementById('pp-al-menu'); if (m) { m.remove(); return; }
+        const b = document.getElementById('ppd-auto'); if (!b) return;
+        const c = alCfg(), r = b.getBoundingClientRect();
+        m = document.createElement('div'); m.id = 'pp-al-menu';
+        m.innerHTML = `<button type="button" data-a="ja">⟳ Atualizar agora</button><button type="button" data-a="pausa">${c.pausa ? '▶ Retomar a atualização automática' : '⏸ Pausar a atualização automática'}</button><div class="al-t">Atualizar a cada</div><div class="al-o">${AL_OPCOES.map(s => `<button type="button" data-s="${s}"${s === c.seg ? ' class="on"' : ''}>${s < 60 ? s + ' s' : (s / 60) + ' min'}</button>`).join('')}</div><div class="al-n">Só atualiza com a lista parada: sem janela aberta, sem exame selecionado e 15 s depois do seu último movimento.</div>`;
+        m.style.top = Math.round(r.bottom + 4) + 'px'; m.style.left = Math.round(Math.max(4, Math.min(r.left, window.innerWidth - 270))) + 'px';
+        m.addEventListener('click', e => {
+            const bt = e.target.closest('button'); if (!bt) return;
+            e.stopPropagation(); recarregarCfg();
+            if (bt.dataset.a === 'ja') { m.remove(); alProx = 0; alFalhas = 0; alAtualizar(componenteLista(), true).then(() => alChip(componenteLista())); return; }
+            if (bt.dataset.a === 'pausa') cfg.autoLista.pausa = !cfg.autoLista.pausa;
+            if (bt.dataset.s) cfg.autoLista.seg = Number(bt.dataset.s);
+            saveCfg(); m.remove(); alChip(componenteLista());
+        });
+        document.body.appendChild(m);
+    }
+    function alTick() {
+        const comp = componenteLista();
+        if (!comp || !on('listaAuto') || ehViewer()) { alArr = null; alChip(null); return; }
+        const agora = Date.now();
+        if (comp.exames !== alArr) { alArr = comp.exames; alEm = agora; alSig = alAssin(comp); } // lista nova, carregada por quem for
+        alMot = alMotivo(alEstado(comp, agora));
+        if (!alMot) alAtualizar(comp, false).then(() => { try { alChip(componenteLista()); } catch (e) { /* segue */ } });
+        alPintarNovos(comp); alChip(comp);
+    }
+    // clique logo depois de as linhas mudarem de lugar: ignora e avisa (o exame sob o cursor pode ter mudado)
+    function alGuarda(e) {
+        if (!alMudouEm || Date.now() - alMudouEm > AL_GUARDA_MS || !e.isTrusted && !(window.__PP_TEST__)) return;
+        const tr = e.target && e.target.closest && e.target.closest('.v-main .v-data-table tbody tr'); if (!tr) return;
+        e.preventDefault(); e.stopImmediatePropagation();
+        if (Date.now() - alAvisoEm > 2000) { alAvisoEm = Date.now(); alertaCurto('A lista acabou de se atualizar e as linhas mudaram de lugar — confira e clique de novo.'); }
+    }
+    ['mousedown', 'mouseup', 'click', 'dblclick', 'contextmenu', 'auxclick'].forEach(t => document.addEventListener(t, alGuarda, true));
+    ['mousemove', 'mousedown', 'keydown', 'wheel', 'touchstart'].forEach(t => document.addEventListener(t, () => { alUso = Date.now(); }, { capture: true, passive: true }));
+    document.addEventListener('click', e => { const m = document.getElementById('pp-al-menu'); if (m && !e.target.closest('#pp-al-menu, #ppd-auto')) m.remove(); }, true);
+    setCss('pp-al-css', `
+#pp-dock .ppd-auto { height: 26px; display: inline-flex; align-items: center; padding: 0 7px; border-radius: 6px; background: #1f2937; border: 1px solid #4a5058; color: #94a3b8; font: 600 11.5px -apple-system,"Segoe UI",Roboto,sans-serif; cursor: pointer; white-space: nowrap; user-select: none; }
+#pp-dock .ppd-auto:hover { background: #2b3544; color: #e2e8f0; }
+#pp-dock .ppd-auto.pausa { color: #fde68a; border-color: #b45309; }
+#pp-dock .ppd-auto.erro { color: #fca5a5; border-color: #7f1d1d; }
+#pp-dock .ppd-auto.novo { color: #6ee7b7; border-color: #047857; }
+#pp-al-menu { position: fixed; z-index: 100000; width: 262px; background: #1f2937; border: 1px solid #4a5058; border-radius: 8px; padding: 6px; box-shadow: 0 8px 24px rgba(0,0,0,.5); font: 13px -apple-system,"Segoe UI",Roboto,sans-serif; color: #e2e8f0; }
+#pp-al-menu button { display: block; width: 100%; text-align: left; background: none; border: 0; color: inherit; font: inherit; padding: 7px 8px; border-radius: 6px; cursor: pointer; }
+#pp-al-menu button:hover { background: rgba(148,163,184,.18); }
+#pp-al-menu .al-t { color: #94a3b8; font-size: 11px; padding: 6px 8px 2px; }
+#pp-al-menu .al-o { display: flex; gap: 4px; padding: 0 6px 4px; }
+#pp-al-menu .al-o button { text-align: center; border: 1px solid #4a5058; padding: 4px 0; }
+#pp-al-menu .al-o button.on { background: #1d4ed8; border-color: #3b82f6; color: #fff; }
+#pp-al-menu .al-n { color: #94a3b8; font-size: 11px; line-height: 1.35; padding: 4px 8px 2px; border-top: 1px solid #374151; margin-top: 2px; }
+.v-main .v-data-table tbody tr[data-pp-novo] > td:first-child { box-shadow: inset 4px 0 0 #34d399; }`);
+    if (!(window.__PP_TEST__ && window.__PP_TEST__.semTimers)) setInterval(() => { try { alTick(); } catch (e) { /* nunca atrapalha a lista */ } }, 1000);
+    // [AL-FIM]
     // v1.32 — zoom só da LISTA de exames (nome, idade, exame, data…), sem mexer no zoom do Chrome. Controle A− % A+ na barra do topo.
     function zoomListaCss() {
         const z = cfg.zoomLista || 100;
@@ -7380,6 +7546,6 @@ ${BLOCKS.map(([k, n, d]) => `<label class="pp-tog"><input type="checkbox" data-b
         setInterval(checar, 6 * 3600000);
     })('PACS Plus', 'https://raw.githubusercontent.com/Gaspar-Radio/pacs-plus/main/pacs-plus.user.js');
 
-    if (window.__PP_TEST__) window.__PP_TEST__.api = { crAplicar, crGrupoDoExame, crLista, crLimpar, crTick, CR_PADRAO, CR_KEY, quemLiberou, selosLista, clsPainel, lpSecMarcas, lpPickLista, lpmDeLinha, lpAbrirForm, lpTelaHtml, refsDoExame, meuUsuCodigo, lpTesteSet: (r, k, t) => { if (r) lpRows = r; if (k) lpMarcas = k; if (t !== undefined) lpTela = t; }, tgEnviar, tgServidor, chegMsg, chegProcessar, chegPrimeiro, flClassificar, flCabecalho, flMenu, flLimpar, flPagina, ocultarLinhasLista, lpPainel, lpResumir, flGet: () => ({ ex: flEx, sit: flSit, stat: flStat, pac: flPac }), flSet: (e, t) => { flEx = new Set(e || []); flSit = new Set(t || []); }, revJev, triagemAcesa, revisar, hiAtualizar, hiPares, hiSerPedir, hlSerPedir, hlPintarSeries, hlAplicarFiltro, refsServico, MOT_CAT, serIconesLista, serBuscar, serPedirGrupo, hlAbrir, histAcoes, pintarHistAcoes, hlPintarContagens, ppBalaoNum, radiantPronto, regrasLaudo, juntarAchados, chegCiclo, chegEstado, chegHist, chegJanelas, proximaJanela, iniciais, usCurto, chegTestePaciente, urgCiclo, urgProcessar, urgTick, urgEstado, urgSalvar, urgBanner, urgMsg, aplicarPrazosLista, naEscalaData, tcEhMeu, urgLer, get cfg() { return cfg; }, saveCfg, loadCfg: () => recarregarCfg(),
+    if (window.__PP_TEST__) window.__PP_TEST__.api = { alMotivo, alEstado, alAtualizar, alTick, alRotulo, alGuarda, alPintarNovos, alGet: () => ({ arr: alArr, em: alEm, sig: alSig, falhas: alFalhas, prox: alProx, mudouEm: alMudouEm, novos: [...alNovos], mot: alMot }), alSet: o => { if ('uso' in o) alUso = o.uso; if ('em' in o) alEm = o.em; if ('prox' in o) alProx = o.prox; if ('falhas' in o) alFalhas = o.falhas; if ('mudouEm' in o) alMudouEm = o.mudouEm; }, crAplicar, crGrupoDoExame, crLista, crLimpar, crTick, CR_PADRAO, CR_KEY, quemLiberou, selosLista, clsPainel, lpSecMarcas, lpPickLista, lpmDeLinha, lpAbrirForm, lpTelaHtml, refsDoExame, meuUsuCodigo, lpTesteSet: (r, k, t) => { if (r) lpRows = r; if (k) lpMarcas = k; if (t !== undefined) lpTela = t; }, tgEnviar, tgServidor, chegMsg, chegProcessar, chegPrimeiro, flClassificar, flCabecalho, flMenu, flLimpar, flPagina, ocultarLinhasLista, lpPainel, lpResumir, flGet: () => ({ ex: flEx, sit: flSit, stat: flStat, pac: flPac }), flSet: (e, t) => { flEx = new Set(e || []); flSit = new Set(t || []); }, revJev, triagemAcesa, revisar, hiAtualizar, hiPares, hiSerPedir, hlSerPedir, hlPintarSeries, hlAplicarFiltro, refsServico, MOT_CAT, serIconesLista, serBuscar, serPedirGrupo, hlAbrir, histAcoes, pintarHistAcoes, hlPintarContagens, ppBalaoNum, radiantPronto, regrasLaudo, juntarAchados, chegCiclo, chegEstado, chegHist, chegJanelas, proximaJanela, iniciais, usCurto, chegTestePaciente, urgCiclo, urgProcessar, urgTick, urgEstado, urgSalvar, urgBanner, urgMsg, aplicarPrazosLista, naEscalaData, tcEhMeu, urgLer, get cfg() { return cfg; }, saveCfg, loadCfg: () => recarregarCfg(),
         comBotoesLaudo, revCarbon, serLer, serVelho, serVis, serMem, revGemini, revArgon, rodarMaster, geminiNome, renderRevisao, hashTxt, revVigiar, conferenciaRapida, agendarConferencia, aplicarTrocas, achadoResolvido, conferirAplicadas, pendencias, achadosAtuais, chaveAchado, pedidoOpus, corrigirIA, enviarPedido, pedirCorrecao, revFable, cronometroLeve, slaFaixa, get revAtual() { return revAtual; }, set revAtual(v) { revAtual = v; } };
 })();
