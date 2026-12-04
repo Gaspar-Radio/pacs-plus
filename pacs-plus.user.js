@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PACS LADI - Plus (visual, pesquisa e calculadoras)
 // @namespace    http://tampermonkey.net/
-// @version      1.65.0
+// @version      1.66.0
 // @description  Substitui o Stylus, o “AM2 - Otimizar textos e colunas” e o “AM2 - Recolher painel de série única” por ajustes liga/desliga que localizam colunas e campos pelo NOME (não pela posição), + pesquisa rápida (Radiopaedia, e-Anatomy, Radiology Assistant…), links rápidos, calculadoras radiológicas, monitor de TC urgente e aviso de chegada do 1º paciente de US (ntfy).
 // @author       Dr. Gabriel Gaspar
 // @match        *://pacs.ladi.org.br/*
@@ -38,6 +38,7 @@
         ['historico', 'Histórico de exames', 'Tabela de histórico compacta (fonte 12 px), só Exame, Data/Hora, Situação e Ações'],
         ['historicoLinha', 'Histórico em uma linha', 'Exame à esquerda e só a sigla da modalidade (CR, CT, US) à direita'],
         ['laudosPendentes', 'Barra: 📝 laudos pendentes (US e TC)', 'Na barra do topo: quantos laudos de US e TC estão em Revisar/Digitado, por dia de prazo (US 3, TC 5 dias úteis), vencidos em vermelho. Clique num dia filtra a lista direto (mais atrasados primeiro). Envia só os números para a nuvem (Agenda e celular)'],
+        ['comentarioRapido', 'Comentários: frases prontas e limitações técnicas', 'No diálogo “Ações / Comentários” do exame aparece uma faixa com as limitações técnicas (US, Doppler, TC) e as frases prontas. O clique só escreve no campo de texto; quem grava é o botão de enviar do PACS, e nada vai para o laudo. ✎ edita a lista (vale nos outros computadores com o login da Agenda)'],
         ['filtroLista', 'Lista: filtro por exame e por situação', 'Botão de filtro no título das colunas Exame e Situação: mostra só os tipos de exame (ou situações) escolhidos, entre os que estão na lista. O paciente aparece sempre inteiro e urgente nunca é escondido. Não muda o filtro do PACS nem a ordem'],
         ['situacaoRapida', 'Lista: trocar situação no clique', 'Clique na Situação (Aberto / Digitado / Revisar) da lista principal para trocar entre elas sem abrir o laudo. Liberado não muda'],
         ['contarSeries', 'Lista: 🖼 nº de séries nas TCs de laudo conjunto', 'TC do mesmo paciente no mesmo dia (ex.: abdome superior + inferior), em qualquer situação (inclusive liberada): pare o mouse na linha e o 👁 de cada código mostra quantas séries de imagem recebeu — cinza = só o scout, verde = o que tem o volume. Nos históricos (janela 🕘 e dentro do laudo) vale para qualquer exame com imagem. Só consulta quando você para o mouse (o PACS registra no log do exame como acesso às imagens)'],
@@ -3974,6 +3975,198 @@ ${cr.obs ? `<div class="pr-obs">${cr.hist ? 'IA: ' : ''}${esc(cr.obs)}</div>` : 
             } catch (e) { $('#pc-st').textContent = '✓ Copiado. ⚠ Não consegui registrar nos comentários (' + e.message + ').'; }
         };
     }
+    // =====================================================================
+    // 3H2. 💬 COMENTÁRIO RÁPIDO (v1.66.0, pedido do usuário 04/12/2026) // [CR-INI]
+    // Dentro do diálogo NATIVO "Ações / Comentários" (aberto pela lista, pelo histórico ou pelo 💬 do laudo) aparece
+    // uma faixa com as LIMITAÇÕES TÉCNICAS (por modalidade) e as FRASES PRONTAS. O clique só ESCREVE no campo de texto
+    // do próprio diálogo (comp.acao.acao_comentario); quem grava é o botão de enviar do PACS — o Plus não faz POST aqui
+    // e nada vai para o laudo. A lista é do usuário: ✎ edita; fica neste computador (localStorage) e, com o login da
+    // Agenda, na nuvem (tabela plus_listas, chave comentario_rapido — só frases, nenhum dado de paciente).
+    // =====================================================================
+    const CR_KEY = 'pp_cr_lista_v1';
+    const CR_GRUPOS = [['us', 'US'], ['doppler', 'Doppler'], ['ct', 'TC'], ['frases', 'Frases']];
+    const CR_PREFIXO = 'Limitação técnica:';
+    const CR_PADRAO = {
+        us: ['Interposição gasosa intestinal acentuada', 'Biotipo do paciente (panículo adiposo espesso)', 'Preparo inadequado (jejum não realizado)', 'Bexiga pouco repleta', 'Bexiga hiperdistendida',
+            'Paciente pouco colaborativo ou com limitação de mobilidade', 'Dor à compressão do transdutor', 'Curativo, ferida operatória ou dreno na região examinada',
+            'Via transvaginal não realizada (recusa ou contraindicação); exame feito por via suprapúbica'],
+        doppler: ['Edema acentuado do membro', 'Calcificações parietais com sombra acústica', 'Paciente não tolera ortostatismo; exame feito em decúbito', 'Arritmia ou taquicardia prejudicando a análise espectral'],
+        ct: ['Artefatos de movimento ou respiratórios', 'Artefatos por material metálico', 'Exame sem contraste venoso por alergia referida', 'Exame sem contraste venoso por função renal',
+            'Exame sem contraste venoso por recusa ou falta de acesso venoso', 'Fase contrastada inadequada (tempo de aquisição ou extravasamento)', 'Exame incompleto (paciente não tolerou o posicionamento)',
+            'Área de interesse parcialmente incluída no campo de estudo'],
+        frases: ['Aguardando reconvocação do paciente para complementação.', 'Exame não realizado: paciente não compareceu.', 'Exame não realizado: preparo inadequado; orientado a reagendar.',
+            'Lançamento em duplicidade; laudo no exame correspondente.', 'Laudo emitido em conjunto com outro exame do mesmo paciente.', 'Aguardando exames anteriores para comparação.',
+            'Pedido sem indicação clínica; solicitado contato com o médico assistente.', 'Entrega do laudo combinada com o paciente para ___.', 'Paciente orientado a retornar ao médico solicitante.'],
+    };
+    // lista válida = objeto com os 4 grupos como listas de textos curtos (limpa o que vier torto do localStorage/nuvem)
+    function crLimpar(d) {
+        if (!d || typeof d !== 'object') return null;
+        const o = {};
+        CR_GRUPOS.forEach(([g]) => { o[g] = (Array.isArray(d[g]) ? d[g] : []).map(t => String(t == null ? '' : t).replace(/\s+/g, ' ').trim()).filter(t => t && t.length <= 300).slice(0, 60); });
+        return CR_GRUPOS.some(([g]) => o[g].length) ? o : null;
+    }
+    function crLista() {
+        try { const d = crLimpar(JSON.parse(localStorage.getItem(CR_KEY) || 'null')); if (d) return d; } catch (e) { /* usa o padrão */ }
+        return CR_PADRAO;
+    }
+    // Puro: texto atual do comentário + item clicado → texto novo. Limitações entram todas na MESMA frase
+    // ("Limitação técnica: a; b."); frases prontas entram em linha própria. Item repetido não entra duas vezes.
+    function crAplicar(txt, grupo, item) {
+        const atual = String(txt || '').replace(/\s+$/, ''), it = String(item || '').trim();
+        if (!it) return atual;
+        if (grupo === 'frases') return atual.includes(it) ? atual : (atual ? atual + '\n' : '') + it;
+        const limpo = it.replace(/[.;\s]+$/, ''), min = limpo.charAt(0).toLowerCase() + limpo.slice(1);
+        const linhas = atual ? atual.split('\n') : [];
+        const i = linhas.findIndex(l => l.trim().toLowerCase().startsWith(CR_PREFIXO.toLowerCase()));
+        if (i < 0) return (atual ? atual + '\n' : '') + `${CR_PREFIXO} ${min}.`;
+        if (linhas[i].toLowerCase().includes(min.toLowerCase())) return atual;
+        linhas[i] = linhas[i].replace(/[.;\s]+$/, '') + `; ${min}.`;
+        return linhas.join('\n');
+    }
+    // Puro: grupo que abre primeiro, pela modalidade e pelo nome do exame
+    function crGrupoDoExame(sigla, descricao) {
+        const s = String(sigla || '').toUpperCase(), d = String(descricao || '').toUpperCase();
+        if (s === 'CT') return 'ct';
+        if (s === 'US') return /DOPPLER/.test(d) ? 'doppler' : 'us';
+        return 'frases';
+    }
+    const crHeaders = n => ({ apikey: n.key, Authorization: 'Bearer ' + n.tok, 'content-type': 'application/json' });
+    async function crNuvemBaixar() {
+        const n = sessaoNuvemPlus();
+        if (!n) return false;
+        try {
+            const r = await fetch(n.url + '/rest/v1/plus_listas?chave=eq.comentario_rapido&select=dados', { headers: crHeaders(n) });
+            if (!r.ok) return false;
+            const d = await r.json().catch(() => []);
+            const l = crLimpar(Array.isArray(d) && d[0] ? d[0].dados : null);
+            if (l) localStorage.setItem(CR_KEY, JSON.stringify(l));
+            return !!l;
+        } catch (e) { return false; }
+    }
+    async function crNuvemSalvar(lista) {
+        const n = sessaoNuvemPlus();
+        if (!n) return 'local';
+        try {
+            const r = await fetch(n.url + '/rest/v1/plus_listas?on_conflict=chave', { method: 'POST', headers: Object.assign({ Prefer: 'resolution=merge-duplicates,return=minimal' }, crHeaders(n)),
+                body: JSON.stringify({ chave: 'comentario_rapido', dados: lista, updated_at: new Date().toISOString() }) });
+            return r.ok ? 'nuvem' : 'falha';
+        } catch (e) { return 'falha'; }
+    }
+    const CR_CSS = `
+#pp-cr { margin: 2px 16px 8px; padding: 6px 8px; border: 1px solid #3a3f46; border-radius: 8px; background: rgba(255,255,255,.03); font: 12px -apple-system, "Segoe UI", Roboto, sans-serif; color: #e3e6ea; }
+#pp-cr .pp-cr-top { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-bottom: 5px; }
+#pp-cr .pp-cr-tit { font-weight: 700; opacity: .8; margin-right: 4px; }
+#pp-cr button { font: inherit; color: inherit; cursor: pointer; border-radius: 12px; border: 1px solid #4b5563; background: #2c3036; padding: 2px 9px; line-height: 1.5; }
+#pp-cr button:hover { border-color: #9ca3af; }
+#pp-cr .pp-cr-tab.on { background: #1d4ed8; border-color: #3b82f6; color: #fff; font-weight: 700; }
+#pp-cr .pp-cr-ed { margin-left: auto; border-radius: 6px; }
+#pp-cr .pp-cr-itens { display: flex; flex-wrap: wrap; gap: 4px; max-height: 132px; overflow: auto; }
+#pp-cr .pp-cr-item { text-align: left; border-radius: 6px; background: #23272e; }
+#pp-cr .pp-cr-item.usado { border-color: #10b981; color: #6ee7b7; }
+#pp-cr .pp-cr-msg { opacity: .7; margin-top: 4px; min-height: 14px; }
+#pp-cr textarea { width: 100%; min-height: 150px; box-sizing: border-box; background: #111827; color: #e5e7eb; border: 1px solid #4b5563; border-radius: 6px; padding: 6px; font: 12px/1.45 -apple-system, "Segoe UI", Roboto, sans-serif; }
+#pp-cr .pp-cr-rod { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+#pp-cr .pp-cr-salvar { background: #047857; border-color: #10b981; color: #fff; font-weight: 700; border-radius: 6px; }`;
+    let crGrupoAtual = null;  // grupo escolhido à mão (vale enquanto o diálogo estiver aberto)
+    function crComp(dlg) {
+        try {
+            let p = dlg.querySelector('form').__vue__;
+            for (let i = 0; i < 8 && p; i++, p = p.$parent) if (p.acao && typeof p.salvar === 'function') return p;
+        } catch (e) { /* diálogo ainda montando */ }
+        return null;
+    }
+    function crDialogo() {
+        return [...document.querySelectorAll('.v-dialog__content--active .v-dialog')].find(d => {
+            const t = d.querySelector('.v-toolbar__title');
+            return t && /coment/i.test(t.textContent || '') && d.querySelector('textarea');
+        }) || null;
+    }
+    function crDesenhar(box, dlg, grupo) {
+        const lista = crLista(), comp = crComp(dlg);
+        const txt = comp && comp.acao ? String(comp.acao.acao_comentario || '') : '';
+        const usado = (g, it) => { const l = it.replace(/[.;\s]+$/, ''); return txt.toLowerCase().includes((g === 'frases' ? it : l).toLowerCase()); };
+        box.dataset.grupo = grupo;
+        box.innerHTML = `<div class="pp-cr-top"><span class="pp-cr-tit" title="PACS Plus — o clique só escreve no campo acima; quem grava é o botão de enviar do PACS. Nada vai para o laudo.">Comentário rápido</span>` +
+            CR_GRUPOS.map(([g, n]) => `<button type="button" class="pp-cr-tab${g === grupo ? ' on' : ''}" data-cr-g="${g}" title="${g === 'frases' ? 'Frases prontas' : 'Limitações técnicas — ' + n}">${n}</button>`).join('') +
+            `<button type="button" class="pp-cr-ed" data-cr-editar="1" title="Editar a lista (um item por linha)">✎</button></div>` +
+            `<div class="pp-cr-itens">${(lista[grupo] || []).map((it, i) => `<button type="button" class="pp-cr-item${usado(grupo, it) ? ' usado' : ''}" data-cr-i="${i}">${esc(it)}</button>`).join('') || '<span style="opacity:.6">Nenhum item neste grupo — use ✎ para incluir.</span>'}</div>` +
+            `<div class="pp-cr-msg"></div>`;
+    }
+    function crEditar(box, dlg) {
+        const lista = crLista(), g = box.dataset.grupo || 'frases', nome = (CR_GRUPOS.find(x => x[0] === g) || [])[1];
+        box.innerHTML = `<div class="pp-cr-top"><span class="pp-cr-tit">Editar — ${g === 'frases' ? 'Frases prontas' : 'Limitações técnicas · ' + nome} (um item por linha)</span></div>` +
+            `<textarea spellcheck="false">${esc((lista[g] || []).join('\n'))}</textarea>` +
+            `<div class="pp-cr-rod"><button type="button" class="pp-cr-salvar" data-cr-salvar="1">Salvar</button><button type="button" data-cr-padrao="1" title="Volta este grupo para a lista original">Restaurar padrão</button><button type="button" data-cr-cancelar="1">Cancelar</button></div><div class="pp-cr-msg"></div>`;
+        box.dataset.editando = '1';
+    }
+    function crClique(ev) {
+        const box = ev.target.closest && ev.target.closest('#pp-cr');
+        if (!box) return;
+        const dlg = box.closest('.v-dialog'), b = ev.target.closest('button');
+        if (!b || !dlg) return;
+        ev.preventDefault(); ev.stopPropagation();
+        const g = box.dataset.grupo || 'frases';
+        if (b.dataset.crG) { crGrupoAtual = b.dataset.crG; crDesenhar(box, dlg, crGrupoAtual); return; }
+        if (b.dataset.crEditar) { crEditar(box, dlg); return; }
+        if (b.dataset.crCancelar) { delete box.dataset.editando; crDesenhar(box, dlg, g); return; }
+        if (b.dataset.crPadrao) { box.querySelector('textarea').value = CR_PADRAO[g].join('\n'); return; }
+        if (b.dataset.crSalvar) {
+            const nova = Object.assign({}, crLista());
+            nova[g] = box.querySelector('textarea').value.split('\n');
+            const limpa = crLimpar(nova) || CR_PADRAO;
+            localStorage.setItem(CR_KEY, JSON.stringify(limpa));
+            delete box.dataset.editando;
+            crDesenhar(box, dlg, g);
+            const msg = box.querySelector('.pp-cr-msg');
+            msg.textContent = 'Salvando…';
+            crNuvemSalvar(limpa).then(onde => {
+                const m = box.querySelector('.pp-cr-msg'); if (!m) return;
+                m.textContent = onde === 'nuvem' ? '✓ Lista salva (vale nos outros computadores).' : onde === 'local' ? '✓ Salva só neste computador — entre na Agenda (⚙️ API → 🔐 Login) para valer nos outros.' : '✓ Salva neste computador; a nuvem não respondeu.';
+            });
+            return;
+        }
+        if (b.dataset.crI != null) {
+            const comp = crComp(dlg), it = (crLista()[g] || [])[Number(b.dataset.crI)];
+            if (!comp || !it) return;
+            const novo = crAplicar(comp.acao.acao_comentario, g, it);
+            comp.$set(comp.acao, 'acao_comentario', novo);
+            b.classList.add('usado');
+            const ta = dlg.querySelector('textarea');
+            if (ta) setTimeout(() => { try { ta.focus(); const k = novo.indexOf('___'); if (k >= 0) ta.setSelectionRange(k, k + 3); else ta.setSelectionRange(novo.length, novo.length); } catch (e) { /* segue */ } }, 60);
+        }
+    }
+    // chamado a cada 700 ms: põe a faixa no diálogo de comentários quando ele abre (e tira se o bloco for desligado)
+    function crTick() {
+        const dlg = crDialogo(), velho = document.getElementById('pp-cr');
+        if (!dlg) crGrupoAtual = null; // diálogo fechado: o próximo exame volta a abrir no grupo da modalidade dele
+        if (!dlg || !on('comentarioRapido')) { if (velho) velho.remove(); return; }
+        if (velho && dlg.contains(velho)) return;
+        if (velho) velho.remove();
+        const comp = crComp(dlg), ta = dlg.querySelector('textarea');
+        if (!comp || !ta) return;
+        setCss('pp-cr-css', CR_CSS);
+        const box = document.createElement('div');
+        box.id = 'pp-cr';
+        const ancora = ta.closest('.v-list-item') || ta.closest('.v-input');
+        if (!ancora || !ancora.parentElement) return;
+        ancora.after(box);
+        crDesenhar(box, dlg, crGrupoAtual || 'frases');
+        // grupo inicial pela modalidade do exame (só se o usuário ainda não escolheu um grupo nesta sessão)
+        let exa = null;
+        try { exa = document.querySelector('#app').__vue__.$store.state.editarComentarioExame.propsEditarComentarioExame.item.exa_codigo; } catch (e) { /* sem exame: fica em Frases */ }
+        if (exa && !crGrupoAtual) comExameApi(exa).then(ex => {
+            const te = (ex && ex.tipoexame) || {}, g = crGrupoDoExame(te.modalidade && te.modalidade.mod_sigla, te.tpe_descricao);
+            const b2 = document.getElementById('pp-cr');
+            if (b2 && b2 === box && !b2.dataset.editando && !crGrupoAtual && b2.dataset.grupo !== g) crDesenhar(b2, dlg, g);
+        }).catch(() => { /* fica em Frases */ });
+    }
+    document.addEventListener('click', crClique, true);
+    if (!(window.__PP_TEST__ && window.__PP_TEST__.semTimers)) {
+        setInterval(() => { try { crTick(); } catch (e) { /* nunca atrapalha o diálogo */ } }, 700);
+        setTimeout(() => { crNuvemBaixar(); }, 9000);
+        setInterval(() => { crNuvemBaixar(); }, 30 * 60000);
+    }
+    // [CR-FIM]
     // caixinha "Resultado crítico" do laudo (o texto vira ☠ em 1.27.1 → reconhece também pela marca data-pp-crit)
     function caixaCritico(soVisivel) {
         return [...document.querySelectorAll('.v-dialog__content .v-input')].find(v => (!soVisivel || v.offsetParent) && (v.hasAttribute('data-pp-crit') || norm(v.innerText) === 'resultado critico'));
@@ -7187,6 +7380,6 @@ ${BLOCKS.map(([k, n, d]) => `<label class="pp-tog"><input type="checkbox" data-b
         setInterval(checar, 6 * 3600000);
     })('PACS Plus', 'https://raw.githubusercontent.com/Gaspar-Radio/pacs-plus/main/pacs-plus.user.js');
 
-    if (window.__PP_TEST__) window.__PP_TEST__.api = { quemLiberou, selosLista, clsPainel, lpSecMarcas, lpPickLista, lpmDeLinha, lpAbrirForm, lpTelaHtml, refsDoExame, meuUsuCodigo, lpTesteSet: (r, k, t) => { if (r) lpRows = r; if (k) lpMarcas = k; if (t !== undefined) lpTela = t; }, tgEnviar, tgServidor, chegMsg, chegProcessar, chegPrimeiro, flClassificar, flCabecalho, flMenu, flLimpar, flPagina, ocultarLinhasLista, lpPainel, lpResumir, flGet: () => ({ ex: flEx, sit: flSit, stat: flStat, pac: flPac }), flSet: (e, t) => { flEx = new Set(e || []); flSit = new Set(t || []); }, revJev, triagemAcesa, revisar, hiAtualizar, hiPares, hiSerPedir, hlSerPedir, hlPintarSeries, hlAplicarFiltro, refsServico, MOT_CAT, serIconesLista, serBuscar, serPedirGrupo, hlAbrir, histAcoes, pintarHistAcoes, hlPintarContagens, ppBalaoNum, radiantPronto, regrasLaudo, juntarAchados, chegCiclo, chegEstado, chegHist, chegJanelas, proximaJanela, iniciais, usCurto, chegTestePaciente, urgCiclo, urgProcessar, urgTick, urgEstado, urgSalvar, urgBanner, urgMsg, aplicarPrazosLista, naEscalaData, tcEhMeu, urgLer, get cfg() { return cfg; }, saveCfg, loadCfg: () => recarregarCfg(),
+    if (window.__PP_TEST__) window.__PP_TEST__.api = { crAplicar, crGrupoDoExame, crLista, crLimpar, crTick, CR_PADRAO, CR_KEY, quemLiberou, selosLista, clsPainel, lpSecMarcas, lpPickLista, lpmDeLinha, lpAbrirForm, lpTelaHtml, refsDoExame, meuUsuCodigo, lpTesteSet: (r, k, t) => { if (r) lpRows = r; if (k) lpMarcas = k; if (t !== undefined) lpTela = t; }, tgEnviar, tgServidor, chegMsg, chegProcessar, chegPrimeiro, flClassificar, flCabecalho, flMenu, flLimpar, flPagina, ocultarLinhasLista, lpPainel, lpResumir, flGet: () => ({ ex: flEx, sit: flSit, stat: flStat, pac: flPac }), flSet: (e, t) => { flEx = new Set(e || []); flSit = new Set(t || []); }, revJev, triagemAcesa, revisar, hiAtualizar, hiPares, hiSerPedir, hlSerPedir, hlPintarSeries, hlAplicarFiltro, refsServico, MOT_CAT, serIconesLista, serBuscar, serPedirGrupo, hlAbrir, histAcoes, pintarHistAcoes, hlPintarContagens, ppBalaoNum, radiantPronto, regrasLaudo, juntarAchados, chegCiclo, chegEstado, chegHist, chegJanelas, proximaJanela, iniciais, usCurto, chegTestePaciente, urgCiclo, urgProcessar, urgTick, urgEstado, urgSalvar, urgBanner, urgMsg, aplicarPrazosLista, naEscalaData, tcEhMeu, urgLer, get cfg() { return cfg; }, saveCfg, loadCfg: () => recarregarCfg(),
         comBotoesLaudo, revCarbon, serLer, serVelho, serVis, serMem, revGemini, revArgon, rodarMaster, geminiNome, renderRevisao, hashTxt, revVigiar, conferenciaRapida, agendarConferencia, aplicarTrocas, achadoResolvido, conferirAplicadas, pendencias, achadosAtuais, chaveAchado, pedidoOpus, corrigirIA, enviarPedido, pedirCorrecao, revFable, cronometroLeve, slaFaixa, get revAtual() { return revAtual; }, set revAtual(v) { revAtual = v; } };
 })();
