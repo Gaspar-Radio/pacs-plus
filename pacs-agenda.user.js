@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PACS LADI - Agenda Operacional Master
 // @namespace    http://tampermonkey.net/
-// @version      9.10.3
+// @version      9.10.4
 // @description  Agenda integrada ao PACS (chegada pela hora da ficha, atendimento pela chegada das imagens, encaixe automático, contagem de pacientes/procedimentos), vagas da escala × agenda (com reconstrução do histórico da Prefeitura: planilha × PACS), painel financeiro pela produção, aba de saídas e anotações por paciente, sincronização Supabase blindada (fila offline, URL/chave saneadas, erros visíveis), LOGIN por e-mail/senha (Supabase Auth, sessão renovada sozinha), IA pela nuvem (chaves só no Supabase, com as chaves locais de reserva), TEMPO REAL entre os computadores (Realtime, com polling de reserva), envio forçado de todo o histórico local, Analytics de No-Show e espera pelas views da nuvem, No-Show por convênio e por horário, Dark Mode, Zoom, OCR de prints/PDF com Claude (Gemini reserva), importação automática da planilha da Prefeitura e Consulta de escalas/POPs.
 // @author       Dr. Gabriel Gaspar
 // @match        *://pacs.ladi.org.br/*
@@ -706,10 +706,53 @@
 
     const camposDaLinha = row => Object.keys(row || {}).sort().join(',');
 
+    // v9.10.4 — proteção contra a "bola de neve" de fila travada: enquanto a fila não sai, o dia não é baixado da nuvem,
+    // o PACS vira encaixe para todo paciente e, ao destravar, tudo isso subiria como linha DUPLICADA de quem já estava
+    // agendado. Antes de enviar, encaixe automático (encaixe_pacs) de dia com 3+ dias de atraso é conferido com a nuvem:
+    // se a nuvem não tem essa linha mas já tem o mesmo paciente (ou nome quase igual) naquele dia, a operação é
+    // descartada (cópia em localStorage para recuperação). Falha na conferência = nada é enviado (tenta depois).
+    const PODA_KEY = 'agenda_outbox_descartadas_v1', PODA_DIAS = 3;
+    let podaAviso = '';
+    async function podarEncaixesVelhos() {
+        const lim = new Date(); lim.setDate(lim.getDate() - PODA_DIAS);
+        const corte = `${lim.getFullYear()}-${String(lim.getMonth() + 1).padStart(2, '0')}-${String(lim.getDate()).padStart(2, '0')}`;
+        const alvo = op => op.t === 'upsert' && op.row && op.row.origem === 'encaixe_pacs' && String(op.date) <= corte;
+        const datas = [...new Set(outbox.filter(alvo).map(op => op.date))];
+        if (!datas.length) return 0;
+        const nuvem = new Map(); // data → { chaves:Set, nomes:[] }
+        for (let i = 0; i < datas.length; i += 20) {
+            const lote = datas.slice(i, i + 20);
+            const rows = await requestSupabase(`${TABLE}?data_agenda=in.(${lote.join(',')})&select=data_agenda,hora,paciente,exame&limit=5000`, 'GET');
+            if (!Array.isArray(rows)) throw new Error('conferência da fila antiga: resposta inesperada da nuvem');
+            lote.forEach(d => nuvem.set(d, { chaves: new Set(), nomes: [] }));
+            rows.forEach(r => { const g = nuvem.get(r.data_agenda); if (!g) return; g.chaves.add(naturalKey({ ...r, hora: String(r.hora).slice(0, 5) })); g.nomes.push(r.paciente); });
+        }
+        const fora = [];
+        outbox = outbox.filter(op => {
+            if (!alvo(op)) return true;
+            const g = nuvem.get(op.date); if (!g || !g.nomes.length) return true;      // dia sem nada na nuvem: envia
+            if (g.chaves.has(naturalKey(op.row))) return true;                          // a linha já existe: é atualização
+            const dup = g.nomes.some(n => n === op.row.paciente || nameScore(n, op.row.paciente) >= PACS_LINK_ASK);
+            if (dup) fora.push(op);
+            return !dup;
+        });
+        if (fora.length) {
+            try {
+                const antes = safeJsonParse(localStorage.getItem(PODA_KEY), []);
+                localStorage.setItem(PODA_KEY, JSON.stringify(antes.concat(fora.map(op => ({ ...op, descartadaEm: new Date().toISOString() }))).slice(-600)));
+            } catch (e) { /* sem espaço: segue sem a cópia */ }
+            persistOutbox();
+            podaAviso = `${fora.length} encaixe(s) automático(s) antigo(s) deste computador não foram enviados: o paciente já estava na agenda da nuvem naquele dia (evita duplicar).`;
+            console.warn('[Agenda] ' + podaAviso);
+        }
+        return fora.length;
+    }
+
     async function flushOutbox(manual = false) {
         if (!getSupabaseConfig() || isFlushing || outbox.length === 0) { updateSyncIndicator(); return true; }
         isFlushing = true;
         try {
+            await podarEncaixesVelhos();
             while (outbox.length > 0) {
                 const op = outbox[0];
                 if (op.t === 'upsert') {
