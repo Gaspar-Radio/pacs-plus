@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PACS LADI - Agenda Operacional Master
 // @namespace    http://tampermonkey.net/
-// @version      9.10.2
+// @version      9.10.3
 // @description  Agenda integrada ao PACS (chegada pela hora da ficha, atendimento pela chegada das imagens, encaixe automático, contagem de pacientes/procedimentos), vagas da escala × agenda (com reconstrução do histórico da Prefeitura: planilha × PACS), painel financeiro pela produção, aba de saídas e anotações por paciente, sincronização Supabase blindada (fila offline, URL/chave saneadas, erros visíveis), LOGIN por e-mail/senha (Supabase Auth, sessão renovada sozinha), IA pela nuvem (chaves só no Supabase, com as chaves locais de reserva), TEMPO REAL entre os computadores (Realtime, com polling de reserva), envio forçado de todo o histórico local, Analytics de No-Show e espera pelas views da nuvem, No-Show por convênio e por horário, Dark Mode, Zoom, OCR de prints/PDF com Claude (Gemini reserva), importação automática da planilha da Prefeitura e Consulta de escalas/POPs.
 // @author       Dr. Gabriel Gaspar
 // @match        *://pacs.ladi.org.br/*
@@ -704,6 +704,8 @@
             `&exame=eq.${encodeURIComponent(row.exame)}`;
     }
 
+    const camposDaLinha = row => Object.keys(row || {}).sort().join(',');
+
     async function flushOutbox(manual = false) {
         if (!getSupabaseConfig() || isFlushing || outbox.length === 0) { updateSyncIndicator(); return true; }
         isFlushing = true;
@@ -715,10 +717,16 @@
                     const batch = [];
                     // a linha em envio deixa de contar como "confirmada": se o usuário desfizer a ação
                     // durante o envio (A→B→A), a volta para A precisa ser enviada também
+                    // v9.10.3 — o lote só junta linhas com EXATAMENTE os mesmos campos. Linha enfileirada por versão
+                    // anterior (sem uma coluna criada depois) vai em lote próprio; antes o PostgREST recusava o lote
+                    // inteiro (PGRST102 "All object keys must match") e a fila travava para sempre (Mac, 11/11→05/12/2026).
+                    let assin = null;
                     while (outbox.length > 0 && outbox[0].t === 'upsert' && batch.length < 200) {
+                        // v9.6 — linha enfileirada pela versão anterior (sem "notas")
+                        if (outbox[0].row && !('notas' in outbox[0].row)) outbox[0].row = { ...outbox[0].row, notas: null };
+                        const a = camposDaLinha(outbox[0].row);
+                        if (assin === null) assin = a; else if (a !== assin) break;
                         const o = outbox.shift(); confirmadoNaNuvem.delete(o.k);
-                        // v9.6 — linha enfileirada pela versão anterior (sem "notas"): o lote do PostgREST exige as mesmas chaves
-                        if (o.row && !('notas' in o.row)) o.row = { ...o.row, notas: null };
                         batch.push(o.row);
                     }
                     try {
