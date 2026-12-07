@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PACS LADI - Plus (visual, pesquisa e calculadoras)
 // @namespace    http://tampermonkey.net/
-// @version      1.67.0
+// @version      1.68.0
 // @description  Substitui o Stylus, o “AM2 - Otimizar textos e colunas” e o “AM2 - Recolher painel de série única” por ajustes liga/desliga que localizam colunas e campos pelo NOME (não pela posição), + pesquisa rápida (Radiopaedia, e-Anatomy, Radiology Assistant…), links rápidos, calculadoras radiológicas, monitor de TC urgente e aviso de chegada do 1º paciente de US (ntfy).
 // @author       Dr. Gabriel Gaspar
 // @match        *://pacs.ladi.org.br/*
@@ -4402,21 +4402,27 @@ html body .v-dialog__content .row.pp-rodape.pp-rodape.pp-rodape > .v-btn.v-btn.p
             const livre = liga && ex && !td.querySelector('.v-chip, .pp-com-pz');
             const info = livre ? eaCalc(eaAchar(ex), agora) : null;
             if (!info) { if (b) b.remove(); return; }
-            const txt = (info.k === 'ok' ? '✓ ' : '⏳ ') + eaFmt(info.min), cls = 'pp-esp ' + info.k + (info.sla ? ' s-' + info.sla : '');
+            // v1.68.0 — atendido ganha cor própria: verde igual ao "Liberado" quando o laudo já saiu; verde-água
+            // quando foi atendido e o laudo ainda está pendente (Aberto / Digitado / Revisar). Esperando sai do azul
+            // (confundia com "Revisar" e com o prazo do PACS) e vai para roxo; amarelo/laranja/vermelho continuam.
+            const lib = info.k === 'ok' && String(ex.exa_situacao || '').toUpperCase() === 'LIBERADO';
+            const txt = (info.k === 'ok' ? '✓ ' : '⏳ ') + eaFmt(info.min), cls = 'pp-esp ' + info.k + (info.sla ? ' s-' + info.sla : '') + (lib ? ' lib' : '');
+            const dica = (info.k === 'ok' ? (lib ? 'Atendido e laudo liberado · ' : 'Atendido — laudo ainda pendente · ') : 'Aguardando atendimento · ') + info.dica;
             if (!b) { b = document.createElement('span'); td.appendChild(b); }
             if (b.className !== cls) b.className = cls;
             if (b.dataset.t !== txt) b.dataset.t = txt;
-            if (b.title !== info.dica) b.title = info.dica;
+            if (b.title !== dica) b.title = dica;
         });
     }
     setCss('pp-esp-css', `
 .v-data-table[data-pp-lista] td > .pp-esp { display: inline-block; font: 700 11px/18px Roboto, Arial, sans-serif; padding: 0 7px; border-radius: 9px; white-space: nowrap; background: rgba(127,127,127,.22); color: inherit; cursor: default; }
 .v-data-table[data-pp-lista] td > .pp-esp::after { content: attr(data-t); }
-.v-data-table[data-pp-lista] td > .pp-esp.esp { background: #1e3a8a; color: #dbeafe; }
+.v-data-table[data-pp-lista] td > .pp-esp.esp { background: #6d28d9; color: #f5f3ff; }
 .v-data-table[data-pp-lista] td > .pp-esp.esp.s-a { background: #a16207; color: #fef9c3; }
 .v-data-table[data-pp-lista] td > .pp-esp.esp.s-l { background: #c2410c; color: #ffedd5; }
 .v-data-table[data-pp-lista] td > .pp-esp.esp.s-v { background: #b91c1c; color: #fee2e2; }
-.v-data-table[data-pp-lista] td > .pp-esp.ok { opacity: .75; font-weight: 600; }`);
+.v-data-table[data-pp-lista] td > .pp-esp.ok { background: #0f766e; color: #ccfbf1; font-weight: 700; }
+.v-data-table[data-pp-lista] td > .pp-esp.ok.lib { background: #4caf50; color: #fff; }`);
     setInterval(() => { try { if (cfg.master && on('esperaAgenda') && !ehViewer() && !document.hidden && Date.now() - eaEm > 55000) eaBaixar().then(eaPintar); } catch (e) { /* segue */ } }, 15000);
     setInterval(() => { try { if (!ehViewer()) eaPintar(); } catch (e) { /* segue */ } }, 5000);
     setTimeout(() => { try { if (cfg.master && on('esperaAgenda') && !ehViewer()) eaBaixar().then(eaPintar); } catch (e) { /* segue */ } }, 4000);
@@ -7546,6 +7552,6 @@ ${BLOCKS.map(([k, n, d]) => `<label class="pp-tog"><input type="checkbox" data-b
         setInterval(checar, 6 * 3600000);
     })('PACS Plus', 'https://raw.githubusercontent.com/Gaspar-Radio/pacs-plus/main/pacs-plus.user.js');
 
-    if (window.__PP_TEST__) window.__PP_TEST__.api = { alMotivo, alEstado, alAtualizar, alTick, alRotulo, alGuarda, alPintarNovos, alGet: () => ({ arr: alArr, em: alEm, sig: alSig, falhas: alFalhas, prox: alProx, mudouEm: alMudouEm, novos: [...alNovos], mot: alMot }), alSet: o => { if ('uso' in o) alUso = o.uso; if ('em' in o) alEm = o.em; if ('prox' in o) alProx = o.prox; if ('falhas' in o) alFalhas = o.falhas; if ('mudouEm' in o) alMudouEm = o.mudouEm; }, crAplicar, crGrupoDoExame, crLista, crLimpar, crTick, CR_PADRAO, CR_KEY, quemLiberou, selosLista, clsPainel, lpSecMarcas, lpPickLista, lpmDeLinha, lpAbrirForm, lpTelaHtml, refsDoExame, meuUsuCodigo, lpTesteSet: (r, k, t) => { if (r) lpRows = r; if (k) lpMarcas = k; if (t !== undefined) lpTela = t; }, tgEnviar, tgServidor, chegMsg, chegProcessar, chegPrimeiro, flClassificar, flCabecalho, flMenu, flLimpar, flPagina, ocultarLinhasLista, lpPainel, lpResumir, flGet: () => ({ ex: flEx, sit: flSit, stat: flStat, pac: flPac }), flSet: (e, t) => { flEx = new Set(e || []); flSit = new Set(t || []); }, revJev, triagemAcesa, revisar, hiAtualizar, hiPares, hiSerPedir, hlSerPedir, hlPintarSeries, hlAplicarFiltro, refsServico, MOT_CAT, serIconesLista, serBuscar, serPedirGrupo, hlAbrir, histAcoes, pintarHistAcoes, hlPintarContagens, ppBalaoNum, radiantPronto, regrasLaudo, juntarAchados, chegCiclo, chegEstado, chegHist, chegJanelas, proximaJanela, iniciais, usCurto, chegTestePaciente, urgCiclo, urgProcessar, urgTick, urgEstado, urgSalvar, urgBanner, urgMsg, aplicarPrazosLista, naEscalaData, tcEhMeu, urgLer, get cfg() { return cfg; }, saveCfg, loadCfg: () => recarregarCfg(),
+    if (window.__PP_TEST__) window.__PP_TEST__.api = { eaPintar, eaTesteSet: (linhas, dia) => { eaLinhas = linhas; eaDia = dia; eaOk = true; eaEm = Date.now(); }, eaHoje, alMotivo, alEstado, alAtualizar, alTick, alRotulo, alGuarda, alPintarNovos, alGet: () => ({ arr: alArr, em: alEm, sig: alSig, falhas: alFalhas, prox: alProx, mudouEm: alMudouEm, novos: [...alNovos], mot: alMot }), alSet: o => { if ('uso' in o) alUso = o.uso; if ('em' in o) alEm = o.em; if ('prox' in o) alProx = o.prox; if ('falhas' in o) alFalhas = o.falhas; if ('mudouEm' in o) alMudouEm = o.mudouEm; }, crAplicar, crGrupoDoExame, crLista, crLimpar, crTick, CR_PADRAO, CR_KEY, quemLiberou, selosLista, clsPainel, lpSecMarcas, lpPickLista, lpmDeLinha, lpAbrirForm, lpTelaHtml, refsDoExame, meuUsuCodigo, lpTesteSet: (r, k, t) => { if (r) lpRows = r; if (k) lpMarcas = k; if (t !== undefined) lpTela = t; }, tgEnviar, tgServidor, chegMsg, chegProcessar, chegPrimeiro, flClassificar, flCabecalho, flMenu, flLimpar, flPagina, ocultarLinhasLista, lpPainel, lpResumir, flGet: () => ({ ex: flEx, sit: flSit, stat: flStat, pac: flPac }), flSet: (e, t) => { flEx = new Set(e || []); flSit = new Set(t || []); }, revJev, triagemAcesa, revisar, hiAtualizar, hiPares, hiSerPedir, hlSerPedir, hlPintarSeries, hlAplicarFiltro, refsServico, MOT_CAT, serIconesLista, serBuscar, serPedirGrupo, hlAbrir, histAcoes, pintarHistAcoes, hlPintarContagens, ppBalaoNum, radiantPronto, regrasLaudo, juntarAchados, chegCiclo, chegEstado, chegHist, chegJanelas, proximaJanela, iniciais, usCurto, chegTestePaciente, urgCiclo, urgProcessar, urgTick, urgEstado, urgSalvar, urgBanner, urgMsg, aplicarPrazosLista, naEscalaData, tcEhMeu, urgLer, get cfg() { return cfg; }, saveCfg, loadCfg: () => recarregarCfg(),
         comBotoesLaudo, revCarbon, serLer, serVelho, serVis, serMem, revGemini, revArgon, rodarMaster, geminiNome, renderRevisao, hashTxt, revVigiar, conferenciaRapida, agendarConferencia, aplicarTrocas, achadoResolvido, conferirAplicadas, pendencias, achadosAtuais, chaveAchado, pedidoOpus, corrigirIA, enviarPedido, pedirCorrecao, revFable, cronometroLeve, slaFaixa, get revAtual() { return revAtual; }, set revAtual(v) { revAtual = v; } };
 })();
