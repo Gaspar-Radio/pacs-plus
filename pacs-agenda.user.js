@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PACS LADI - Agenda Operacional Master
 // @namespace    http://tampermonkey.net/
-// @version      9.10.4
+// @version      9.11.0
 // @description  Agenda integrada ao PACS (chegada pela hora da ficha, atendimento pela chegada das imagens, encaixe automático, contagem de pacientes/procedimentos), vagas da escala × agenda (com reconstrução do histórico da Prefeitura: planilha × PACS), painel financeiro pela produção, aba de saídas e anotações por paciente, sincronização Supabase blindada (fila offline, URL/chave saneadas, erros visíveis), LOGIN por e-mail/senha (Supabase Auth, sessão renovada sozinha), IA pela nuvem (chaves só no Supabase, com as chaves locais de reserva), TEMPO REAL entre os computadores (Realtime, com polling de reserva), envio forçado de todo o histórico local, Analytics de No-Show e espera pelas views da nuvem, No-Show por convênio e por horário, Dark Mode, Zoom, OCR de prints/PDF com Claude (Gemini reserva), importação automática da planilha da Prefeitura e Consulta de escalas/POPs.
 // @author       Dr. Gabriel Gaspar
 // @match        *://pacs.ladi.org.br/*
@@ -3857,12 +3857,15 @@
                 <b style="font-size:11.5px;">Mês:</b> <select id="prodMesSel" style="font-size:11px; font-weight:700; padding:3px 6px; border-radius:4px; border:1px solid #94a3b8; background:#fff; color:#0f172a;">${mesesRecentes(12).map(m => `<option value="${m}" ${m === prodMes ? 'selected' : ''}>${mesNomeAno(m)}</option>`).join('')}</select>
                 <button id="btnProdLer" class="btn-top-action" style="background:#16a34a; color:#fff;" ${temPacs ? '' : 'disabled title="Abra o PACS logado nesta aba"'}>🔄 Ler do PACS</button>
                 <span id="prodStatus" style="font-size:10.5px; color:#64748b;"></span>
-                <button id="btnProdRel" class="btn-top-action" style="background:#0284c7; color:#fff; margin-left:auto;">🖨️ Relatório</button></div>
+                <button id="btnProdXls" class="btn-top-action" style="background:#b45309; color:#fff; margin-left:auto;" ${temPacs ? 'title="Gera as duas planilhas do PACS (US e TC) deste mês: só liberados e só os meus laudos, e confere com a leitura acima"' : 'disabled title="Abra o PACS logado nesta aba"'}>📥 Planilhas do financeiro</button>
+                <button id="btnProdRel" class="btn-top-action" style="background:#0284c7; color:#fff;">🖨️ Relatório</button></div>
+            <div id="prodXlsMsg" style="display:none; font-size:11px; margin-bottom:8px; padding:7px 9px; border-radius:6px; border:1px solid #e2e8f0; background:#fff; color:#0f172a;"></div>
             <div id="prodCorpo"><div style="text-align:center; padding:30px; color:#60a5fa;">⏳ Carregando produção...</div></div>`;
         const st = document.getElementById('prodStatus'), corpo = document.getElementById('prodCorpo');
         document.getElementById('prodMesSel').onchange = e => { prodMes = e.target.value; renderProducao(); };
         document.getElementById('btnProdLer').onclick = () => renderProducao(true);
         document.getElementById('btnProdRel').onclick = relatorioProducao;
+        document.getElementById('btnProdXls').onclick = () => prodPlanilhasFinanceiro(() => pintar());
         const pintar = () => {
             const rUS = prodDados[`${prodMes}|US`], rCT = prodDados[`${prodMes}|CT`];
             const tot = (rUS ? rUS.dados.total : 0) + (rCT ? rCT.dados.total : 0), lib = (rUS ? rUS.dados.liberados : 0) + (rCT ? rCT.dados.liberados : 0);
@@ -3883,6 +3886,89 @@
                 pintar();
             } else if (reg) st.textContent = '';
         } catch (e) { st.textContent = '⚠ ' + e.message; st.style.color = '#dc2626'; }
+    }
+    // =====================================================================
+    // 16C-2. 📥 PLANILHAS DO FINANCEIRO (v9.11) — relatório nativo do PACS, um clique
+    // ---------------------------------------------------------------------
+    // Mesmo arquivo do caminho manual (Relatórios › Planilha › RELATÓRIO DE EXAMES PERSONALIZADO):
+    // GET exame/exportarresultados com rel_codigo + o filtro da lista. Filtro fixo: mês pela data do
+    // exame, só LIBERADO, radiologista = usuário logado (telelaudo fora), uma modalidade por arquivo.
+    // Nada vai para a nuvem: o arquivo é baixado neste computador; aqui só se contam as linhas.
+    // =====================================================================
+    const PROD_REL_CODIGO = 2; // "RELATÓRIO DE EXAMES PERSONALIZADO" (GET /relatorio)
+    const PROD_XLS_NOME = { US: 'ULTRASSONOGRAFIA', CT: 'TOMOGRAFIA' };
+    let prodXlsLendo = false, prodXlsArmado = '';
+    function prodXlsParams(mes, cod, me) {
+        const [y, m] = mes.split('-').map(Number);
+        const q = new URLSearchParams({ rel_codigo: PROD_REL_CODIGO, tela: 'EXAMES', pac_nome: '', pac_pacs_codigo: '', data_codigo: 1, data_inicial: `${mes}-01`, data_final: isoDe(new Date(y, m, 0)), exa_idnsomenteassinador: false, exa_dataparam: '$exame.exa_data$' });
+        q.append('mod_codigo[]', cod); q.append('exa_situacao[]', 'LIBERADO'); q.append('usu_codigo_radiologista[]', me);
+        return q;
+    }
+    function prodXlsArquivo(mes, mod) {
+        const [y, m] = mes.split('-').map(Number), nomes = ['JANEIRO', 'FEVEREIRO', 'MARÇO', 'ABRIL', 'MAIO', 'JUNHO', 'JULHO', 'AGOSTO', 'SETEMBRO', 'OUTUBRO', 'NOVEMBRO', 'DEZEMBRO'];
+        return `RELATÓRIO DE EXAMES - ${PROD_XLS_NOME[mod]} ${nomes[m - 1]} ${y}.xlsx`;
+    }
+    // nº de linhas da 1ª aba de um .xlsx (zip): lê o diretório central e descomprime só a sheet1.xml
+    async function prodXlsLinhas(buf) {
+        const dv = new DataView(buf), u8 = new Uint8Array(buf), td = new TextDecoder();
+        let eo = buf.byteLength - 22; while (eo >= 0 && dv.getUint32(eo, true) !== 0x06054b50) eo--;
+        if (eo < 0) throw new Error('arquivo não é uma planilha .xlsx');
+        const n = dv.getUint16(eo + 10, true); let off = dv.getUint32(eo + 16, true);
+        for (let i = 0; i < n; i++) {
+            const comp = dv.getUint16(off + 10, true), csz = dv.getUint32(off + 20, true), nl = dv.getUint16(off + 28, true), el = dv.getUint16(off + 30, true), cl = dv.getUint16(off + 32, true), lo = dv.getUint32(off + 42, true);
+            const nome = td.decode(u8.subarray(off + 46, off + 46 + nl)); off += 46 + nl + el + cl;
+            if (!/worksheets\/sheet1\.xml$/.test(nome)) continue;
+            const ini = lo + 30 + dv.getUint16(lo + 26, true) + dv.getUint16(lo + 28, true), data = u8.subarray(ini, ini + csz);
+            const xml = comp === 0 ? td.decode(data) : await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+            return (xml.match(/<row[ >]/g) || []).length;
+        }
+        throw new Error('planilha sem a 1ª aba');
+    }
+    // exames no arquivo = linhas − cabeçalho − linha "Total"
+    const prodXlsExames = linhas => Math.max(0, linhas - 2);
+    async function prodXlsBaixar(mes, mod, me) {
+        const r = await fetch(`${location.origin}/backend/api/exame/exportarresultados?${prodXlsParams(mes, PROD_MOD[mod], me)}`, { headers: { 'x-access-token': pacsToken() } });
+        if (r.status === 401 || r.status === 403) throw new Error('sessão do PACS expirada — faça login de novo');
+        if (r.status === 400) return { mod, exames: 0, blob: null }; // o PACS responde 400 quando não há exame no filtro
+        if (!r.ok) throw new Error('PACS HTTP ' + r.status);
+        const buf = await r.arrayBuffer();
+        return { mod, exames: prodXlsExames(await prodXlsLinhas(buf)), blob: new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }) };
+    }
+    function prodXlsSalvar(blob, nome) {
+        const a = document.createElement('a'), url = URL.createObjectURL(blob);
+        a.href = url; a.download = nome; a.style.display = 'none'; document.body.appendChild(a); a.click();
+        setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 4000);
+    }
+    async function prodPlanilhasFinanceiro(repintar) {
+        const msg = document.getElementById('prodXlsMsg'), btn = document.getElementById('btnProdXls');
+        if (!msg || prodXlsLendo) return;
+        const diz = (html, cor) => { msg.style.display = 'block'; msg.style.borderColor = cor || '#e2e8f0'; msg.innerHTML = html; };
+        const mes = prodMes, me = prodMeuUsuario();
+        if (!pacsToken() || me == null) { diz('⚠ Abra o PACS logado nesta aba para gerar as planilhas.', '#dc2626'); return; }
+        prodXlsLendo = true; btn.disabled = true;
+        try {
+            diz('⏳ Relendo a produção do mês no PACS…');
+            await prodLerPacs(mes); if (repintar) repintar();
+            const pend = ['US', 'CT'].map(k => (prodDados[`${mes}|${k}`] || { dados: { pendentes: 0 } }).dados.pendentes), totPend = pend[0] + pend[1];
+            if (totPend && prodXlsArmado !== mes) {
+                prodXlsArmado = mes;
+                diz(`⚠ <b>${mesNomeAno(mes)} ainda tem ${totPend} laudo(s) pendente(s) seu(s)</b> (US ${pend[0]} · TC ${pend[1]}). Eles não entram na planilha. Para gerar assim mesmo, clique de novo em 📥 Planilhas do financeiro.`, '#d97706');
+                return;
+            }
+            prodXlsArmado = '';
+            diz('⏳ Gerando as planilhas no PACS (US e TC)…');
+            const linhas = [];
+            let tudoBate = true;
+            for (const mod of ['US', 'CT']) {
+                const x = await prodXlsBaixar(mes, mod, me), lib = (prodDados[`${mes}|${mod}`] || { dados: { liberados: 0 } }).dados.liberados, bate = x.exames === lib;
+                if (!bate) tudoBate = false;
+                if (x.blob) prodXlsSalvar(x.blob, prodXlsArquivo(mes, mod));
+                linhas.push(`${bate ? '✅' : '❌'} <b>${PROD_NOME[mod].slice(2)}</b>: ${x.exames} no arquivo × ${lib} liberados na leitura${x.blob ? ` — <code>${escapeHtml(prodXlsArquivo(mes, mod))}</code>` : ' — sem exames, nenhum arquivo gerado'}`);
+                await new Promise(r => setTimeout(r, 700)); // dois downloads seguidos: o Chrome pede um intervalo
+            }
+            diz(`${linhas.join('<br>')}<br><span style="color:#64748b;">${tudoBate ? 'Conferido: os arquivos batem com a leitura do PACS.' : '<b style="color:#dc2626;">Diferença entre o arquivo e a leitura — não envie antes de conferir.</b>'}${totPend ? ` · gerado com ${totPend} pendente(s) fora.` : ''} Os arquivos estão na pasta de downloads deste computador; salve em HAMC-RT › Produção Mensal › ${mes}.</span>`, tudoBate ? '#16a34a' : '#dc2626');
+        } catch (e) { diz('⚠ ' + escapeHtml(e.message || String(e)), '#dc2626'); }
+        finally { prodXlsLendo = false; if (btn) btn.disabled = false; }
     }
     function relatorioProducao() {
         const rUS = prodDados[`${prodMes}|US`], rCT = prodDados[`${prodMes}|CT`];
