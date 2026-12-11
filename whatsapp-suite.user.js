@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WhatsApp Web - Reescrever (Gaspar)
 // @namespace    gaspar.rad
-// @version      1.13.0
+// @version      1.14.0
 // @description  Reescreve o rascunho com Gemini usando o contexto da conversa (Alt+R) e transcreve áudios com botão em cada mensagem (Alt+T = último tocado). Também: barra de conversas ajustável (largura/zoom/ocultar), limpeza de botões, fixados ilimitados, esconder elementos (ex.: Blueticks) e modo privacidade (Alt+S). Nunca envia sozinho.
 // @match        https://web.whatsapp.com/*
 // @updateURL    https://raw.githubusercontent.com/Gaspar-Radio/pacs-plus/main/whatsapp-suite.user.js
@@ -89,7 +89,18 @@
   // Raciocínio sempre em "low": o padrão do Hydrogen é "high" (lento demais para reescrever/transcrever).
   const MODEL_MAIN = 'gemini-4-hydrogen', MODEL_ALT = 'gemini-3.6-flash'; // v1.12.1: o 3.8 Flash saiu (custo); a comparação passa a ser com o 3.6 Flash
   const MODELS = [MODEL_MAIN, MODEL_ALT];
-  const modelName = m => /hydrogen/.test(m || '') ? 'Gemini 4 Hydrogen' : /3\.8/.test(m || '') ? 'Gemini 3.8 Flash' : /3\.6/.test(m || '') ? 'Gemini 3.6 Flash' : (m || 'Gemini');
+  // v1.14 (11/12/2026): áudio → texto pelo Gemini Transcribe 1 (modelo só de transcrição, lançado em 10/12/2026).
+  // O Hydrogen continua em tudo que é texto (reescrever, responder, resumir) e fica como 2ª opção do áudio:
+  // botão "↻ Refazer com Gemini 4 Hydrogen (comparar)" e reserva automática se o Transcribe falhar.
+  // O Transcribe não aceita instruções: só idioma (pt-BR), modo "smart" (tira vícios de fala e pontua) e lista de termos.
+  const MODEL_TR = 'gemini-transcribe-1';
+  const TR_VOCAB_DEF = ['Doppler', 'ultrassom', 'ultrassonografia', 'tomografia', 'angiotomografia', 'transvaginal', 'obstétrico', 'morfológico',
+    'tireoide', 'próstata', 'abdome total', 'abdome superior', 'aparelho urinário', 'bolsa escrotal', 'partes moles', 'membro inferior', 'membro superior',
+    'carótidas e vertebrais', 'safena magna', 'safena parva', 'trombose venosa profunda', 'esteatose', 'colelitíase', 'nefrolitíase', 'hidronefrose', 'linfonodomegalia',
+    'TI-RADS', 'BI-RADS', 'LI-RADS', 'PI-RADS', 'O-RADS', 'Bosniak', 'laudo', 'encaixe', 'contraste', 'creatinina', 'PACS', 'SPDATA', 'e-SUS', 'regulação',
+    'HAMC', 'LADI', 'IPSEMG', 'CASSI', 'Unimed', 'SERPRAM', 'SUS', 'Prefeitura', 'PSF'];
+  const trVocab = () => { const t = String(GM_getValue('tr_vocab', '') || '').trim(); return (t ? t.split(/[\n;]+/) : TR_VOCAB_DEF).map(x => x.trim()).filter(x => x.length >= 2 && x.length <= 80).slice(0, 1000); };
+  const modelName = m => /transcribe/.test(m || '') ? 'Gemini Transcribe 1' : /hydrogen/.test(m || '') ? 'Gemini 4 Hydrogen' : /3\.8/.test(m || '') ? 'Gemini 3.8 Flash' : /3\.6/.test(m || '') ? 'Gemini 3.6 Flash' : (m || 'Gemini');
   const N_CONTEXTO = 10;
 
   const BASE = `Você reescreve mensagens de WhatsApp do Dr. Gabriel Gaspar, médico radiologista brasileiro (US, Doppler, TC), que conversa principalmente com colegas médicos.
@@ -564,7 +575,7 @@ Regras obrigatórias:
           el('button', { text: a.summary ? (a.showSum ? 'Ocultar resumo' : 'Ver resumo') : (a.busy ? 'Resumindo…' : 'Resumir'), onclick: e => { e.stopPropagation(); toggleSummary(id); } })),
         el('div', { text: a.transcript }),
         a.blob ? el('div', { cls: 'gz-tr-h', style: 'margin:4px 0 0' }, el('button', {
-          text: '↻ Refazer com ' + modelName(/hydrogen/.test(a.model || '') ? MODEL_ALT : MODEL_MAIN) + ' (comparar)',
+          text: '↻ Refazer com ' + modelName(/transcribe/.test(a.model || '') ? MODEL_MAIN : MODEL_TR) + ' (comparar)',
           onclick: e => { e.stopPropagation(); retranscribe(id); } })) : el('div', { cls: 'gz-tr-h', style: 'margin:4px 0 0;opacity:.7', text: '💾 Transcrição salva — para refazer, dê play no áudio.' }),
         a.summary && a.showSum ? el('div', { cls: 'gz-tr-sum', text: a.summary }) : null);
       box.dataset.kind = 'tr'; box.dataset.v = String(a.v || 0);
@@ -581,8 +592,8 @@ Regras obrigatórias:
     if (!a || a.busy) return;
     a.byModel = a.byModel || {};
     if (a.model) a.byModel[a.model] = a.transcript;
-    const alvo = /hydrogen/.test(a.model || '') ? MODEL_ALT : MODEL_MAIN;
-    const pronto = Object.keys(a.byModel).find(m => m !== a.model && (alvo === MODEL_MAIN ? /hydrogen/.test(m) : !/hydrogen/.test(m)));
+    const alvo = /transcribe/.test(a.model || '') ? MODEL_MAIN : MODEL_TR; // v1.14: alterna Transcribe 1 ↔ Hydrogen
+    const pronto = Object.keys(a.byModel).find(m => m !== a.model && (alvo === MODEL_TR ? /transcribe/.test(m) : !/transcribe/.test(m)));
     a.summary = null;
     if (pronto) { a.transcript = a.byModel[pronto]; a.model = pronto; trSalvar(id, a); return bump(id); }
     a.transcript = null;
@@ -602,7 +613,8 @@ Regras obrigatórias:
     let b64;
     try { b64 = await blobToBase64(a.blob); } catch (e) { a.busy = false; bump(id); return toast('Não consegui ler o áudio: ' + e.message, 5000); }
     const mime = (a.blob.type || 'audio/ogg').split(';')[0];
-    gemini(TRANSCRICAO, [{ text: 'Transcreva o áudio.' }, { inline_data: { mime_type: mime, data: b64 } }], (err, out, model) => {
+    const pedido = modelo || MODEL_TR; // v1.14: padrão = Gemini Transcribe 1
+    const fim = (err, out, model) => {
       a.busy = false;
       if (err) {
         if (a.byModel && a.model && a.byModel[a.model]) a.transcript = a.byModel[a.model]; // volta à anterior
@@ -610,10 +622,47 @@ Regras obrigatórias:
       }
       a.transcript = out; a.model = model; a.salva = false;
       trSalvar(id, a);
-      if (modelo && model !== modelo) toast(`${modelName(modelo)} indisponível agora; veio ${modelName(model)}.`, 5000);
+      if (model !== pedido) toast(`${modelName(pedido)} indisponível agora; veio ${modelName(model)}.`, 5000);
       bump(id);
       if (!rowOf(id)) showTranscriptPanel(a); // áudio sem balão identificado
-    }, { modelo });
+    };
+    const comHydrogen = m => gemini(TRANSCRICAO, [{ text: 'Transcreva o áudio.' }, { inline_data: { mime_type: mime, data: b64 } }], fim, { modelo: m });
+    if (pedido !== MODEL_TR) return comHydrogen(pedido);
+    geminiTranscribe(b64, mime).then(
+      r => fim(null, r.texto, r.modelo),
+      e => { console.warn('[Suíte] Transcribe 1 falhou; usando o Hydrogen:', e && e.message || e); comHydrogen(MODEL_MAIN); }); // reserva automática
+  }
+
+  // v1.14 — Gemini Transcribe 1: pela nuvem (função "transcrever" do Supabase, chave só lá) ou direto com a chave deste navegador.
+  const TR_CFG = () => ({ language_codes: ['pt-BR'], mode: 'smart', custom_vocabulary: trVocab() });
+  function trTextoDe(d) {
+    if (d && typeof d.output_text === 'string' && d.output_text.trim()) return d.output_text.trim();
+    const ped = [];
+    for (const st of (d && (Array.isArray(d.steps) ? d.steps : Array.isArray(d.outputs) ? d.outputs : [])) || []) {
+      for (const p of (Array.isArray(st && st.content) ? st.content : [st])) if (p && typeof p.text === 'string' && (p.type === undefined || p.type === 'text')) ped.push(p.text);
+    }
+    return ped.join('').trim();
+  }
+  async function geminiTranscribe(b64, mime) {
+    const post = (url, headers, body) => new Promise(res => GM_xmlhttpRequest({
+      method: 'POST', url, timeout: 120000, headers: Object.assign({ 'Content-Type': 'application/json' }, headers), data: JSON.stringify(body),
+      onload: x => { let j = null; try { j = JSON.parse(x.responseText); } catch (_) {} res({ status: x.status, json: j }); },
+      onerror: () => res({ status: 0, json: null }), ontimeout: () => res({ status: -1, json: null }),
+    }));
+    if (usaNuvem()) {
+      const tok = await sbToken(), sb = getSb();
+      const r = await post(sb.url.replace(/\/+$/, '') + '/functions/v1/transcrever', { apikey: sb.key, Authorization: 'Bearer ' + tok }, { audio: b64, mime, modo: 'smart', vocabulario: trVocab() });
+      const d = r.json || {};
+      if (r.status < 200 || r.status >= 300 || !d.texto) throw new Error(`${r.status} ${String(d.detalhe || d.erro || 'sem resposta').slice(0, 200)}`);
+      return { texto: String(d.texto).trim(), modelo: d.modelo || MODEL_TR };
+    }
+    const key = GM_getValue('gemini_key', '');
+    if (!key) throw new Error('sem chave');
+    const r = await post('https://generativelanguage.googleapis.com/v1beta/interactions', { 'x-goog-api-key': key },
+      { model: MODEL_TR, input: [{ type: 'audio', data: b64, mime_type: mime }], generation_config: { transcription_config: TR_CFG() }, store: false });
+    const texto = r.status >= 200 && r.status < 300 ? trTextoDe(r.json) : '';
+    if (!texto) throw new Error(`${r.status} ${String(r.json && r.json.error && r.json.error.message || 'sem texto').slice(0, 200)}`);
+    return { texto, modelo: MODEL_TR };
   }
 
   function toggleSummary(id) {
@@ -1748,7 +1797,9 @@ Regras obrigatórias:
 
       sec('Gemini'),
       chk('Usar a IA pela nuvem (chave só no Supabase; exige a sincronização conectada)', () => !GM_getValue('ia_direct', false), v => GM_setValue('ia_direct', !v)),
-      el('div', { cls: 'gz-note', text: `Modelo: ${modelName(MODEL_MAIN)} (reserva automática: 3.6 Flash). ${usaNuvem() ? 'Agora: pela nuvem.' : 'Agora: chave deste navegador.'}` }),
+      el('div', { cls: 'gz-note', text: `Texto (reescrever, responder, resumir): ${modelName(MODEL_MAIN)} (reserva automática: 3.6 Flash). Áudio: ${modelName(MODEL_TR)} (reserva automática: ${modelName(MODEL_MAIN)}; no áudio transcrito, "↻ Refazer com…" compara os dois). ${usaNuvem() ? 'Agora: pela nuvem.' : 'Agora: chave deste navegador.'}` }),
+      sec('Termos para a transcrição de áudio'),
+      trVocabBox(),
       el('div', { cls: 'gz-row' }, btn('Alterar chave da API', () => {
         const k = (prompt('Nova chave da API Gemini:', '') || '').trim();
         if (k) { GM_setValue('gemini_key', k); toast('Chave salva.'); }
@@ -2365,6 +2416,15 @@ Se a data for relativa (amanhã, sexta), converta. Se não houver data, use a da
     draw();
     return box;
   }
+  // v1.14 — lista de termos que o Gemini Transcribe 1 deve reconhecer e grafar certo (nomes de exames, convênios, siglas)
+  function trVocabBox() {
+    const ta = el('textarea', { placeholder: TR_VOCAB_DEF.join('\n') });
+    ta.value = GM_getValue('tr_vocab', '');
+    ta.style.minHeight = '90px';
+    ta.addEventListener('change', () => GM_setValue('tr_vocab', ta.value.trim()));
+    return el('div', {}, ta,
+      el('div', { cls: 'gz-note', text: `Um termo por linha (até 1.000; funciona melhor com até uns 100). Vazio = lista padrão de ${TR_VOCAB_DEF.length} termos de radiologia e convênios (a que aparece em cinza). Serve para nomes de exames, siglas, convênios e nomes da equipe. Não coloque nomes de pacientes. Fica no seu navegador e na sua sincronização, nunca no código.` }));
+  }
   function famSettingsBox() {
     const ta = el('textarea', { placeholder: FAM_STYLE_DEF });
     ta.value = GM_getValue('fam_style', '');
@@ -2381,7 +2441,7 @@ Se a data for relativa (amanhã, sexta), converta. Se não houver data, use a da
   // 14. SINCRONIZAÇÃO ENTRE COMPUTADORES (Supabase, só o usuário logado)  (v1.8)
   //   Tabela public.wa_suite_config (RLS: auth.uid() = user_id). Credenciais só no navegador.
   // =====================================================================
-  const SYNC_KEYS = ['gemini_key', 'cal_sources', 'kb_sources', 'reminders', 'ui_cfg', 'kb_off', 'use_ctx', 'hide_fab', 'fam_style', 'ia_direct'];
+  const SYNC_KEYS = ['gemini_key', 'cal_sources', 'kb_sources', 'reminders', 'ui_cfg', 'kb_off', 'use_ctx', 'hide_fab', 'fam_style', 'ia_direct', 'tr_vocab'];
   const LOCAL_LAYOUT = ['layoutOn', 'sideW', 'sideZoom', 'headZoom', 'headMain', 'railZoom', 'sideHidden'];
   const getSb = () => GM_getValue('sb_conn', null);
   const setSb = v => GM_setValue('sb_conn', v);
