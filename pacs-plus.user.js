@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PACS LADI - Plus (visual, pesquisa e calculadoras)
 // @namespace    http://tampermonkey.net/
-// @version      1.69.0
+// @version      1.70.0
 // @description  Substitui o Stylus, o “AM2 - Otimizar textos e colunas” e o “AM2 - Recolher painel de série única” por ajustes liga/desliga que localizam colunas e campos pelo NOME (não pela posição), + pesquisa rápida (Radiopaedia, e-Anatomy, Radiology Assistant…), links rápidos, calculadoras radiológicas, monitor de TC urgente e aviso de chegada do 1º paciente de US (ntfy).
 // @author       Dr. Gabriel Gaspar
 // @match        *://pacs.ladi.org.br/*
@@ -3005,7 +3005,8 @@ html[data-pp-viewer] #pp-urg { bottom: 40px; }`;
     const BLOQ_REF = /cist|n[óo]dul|c[áa]lcul|les[ãa]o|imagem|forma[çc][ãa]o|massa|cole[çc][ãa]o|par[êe]nquima|cortical|cortex|c[óo]rtex|pelve|pielo|espessura|parede|ectasi|dilata|abscess|linfonod|hemangiom|calcifica|fluxo|velocidade|[íi]ndice/i;
     const ehEx = (c, re) => re.test(norm(c.exame));
     const REFS_SERVICO = [
-        { nome: 'Rim', org: '\\brim (?:direito|esquerdo)\\b', tipo: 'lin', pega: 'max', un: 'cm', min: 9, max: 13, ref: '9–13 cm', gap: 220, adulto: true, // v1.45: criança tem rim menor (8 ignorados)
+        { nome: 'Rim', org: '\\brim (?:direito|esquerdo)\\b', tipo: 'lin', pega: 'max', un: 'cm', min: 9, max: 13, piso: 4, ref: '9–13 cm', gap: 220, adulto: true, // v1.70: piso 4 cm — abaixo disso a medida é de um achado, não do rim
+            // v1.45: criança tem rim menor (8 ignorados)
           alt: /aumentad|reduzid|nefromegalia|atr[óo]fic|redu[çc][ãa]o (?:volum|dimens)|dimens[õo]es (?:aumentadas|reduzidas)|assim[ée]tric|pequeno|transplant|rim [úu]nico|vic[áa]ri|hipertrofia compensat/i },
         { nome: 'Baço', org: '\\bba[çc]o\\b', tipo: 'lin', pega: 'max', un: 'cm', max: 12, ref: 'até 12 cm (longitudinal)', gap: 160, alt: /esplenomegalia|aumentad|limite superior/i },
         { nome: 'Lobo hepático direito', org: '\\blobo (?:hep[áa]tico )?direito\\b', tipo: 'lin', pega: 'first', un: 'cm', max: 15, ref: '≤ 15 cm', ex: /abdom|figado|hepat|superior/, nex: /tireo|tiroi|pulm|torax/, alt: /hepatomegalia|aumentad|limite superior/i },
@@ -3060,6 +3061,7 @@ html[data-pp-viewer] #pp-urg { bottom: 40px; }`;
                 let v = r.pega === 'max' ? Math.max(...nums) : nums[0];
                 const u = mm.u;
                 if (r.tipo === 'lin') { if (r.un === 'cm' && u === 'mm') v /= 10; if (r.un === 'mm' && u === 'cm') v *= 10; }
+                if (r.piso != null && v < r.piso) continue; // v1.70
                 if (r.tipo === 'area') { if (r.un === 'mm²' && /cm/.test(u)) v *= 100; }
                 const frase = t.slice(Math.max(0, t.lastIndexOf('\n', m.index), t.lastIndexOf('. ', m.index) + 1), ini + resto.length);
                 let max = r.maxFn ? r.maxFn(c) : r.max, min = r.min;
@@ -3265,7 +3267,7 @@ html[data-pp-viewer] #pp-urg { bottom: 40px; }`;
         if ((g = /(?<![a-zà-ú])[áa]rea (?:seccional |transversa |de sec[çc][ãa]o )?[^.\n]{0,40}?(\d+(?:[.,]\d+)?)\s*(mm|cm)(?![²³23a-z])/i.exec(t))) add('medidas', 'atencao', g.index, `Área com unidade linear (${g[1]} ${g[2]}).`, `Área em ${g[2]}².`);
         // volume elipsoide (0,52 ou 0,523), tolerando o arredondamento das medidas e do volume
         const casas = s => { const p = String(s).split(/[.,]/)[1]; return p ? p.length : 0; };
-        const reV = /(\d+(?:[.,]\d+)?)\s*x\s*(\d+(?:[.,]\d+)?)\s*x\s*(\d+(?:[.,]\d+)?)\s*(cm|mm)\b[^.\n]{0,90}?(\d+(?:[.,]\d+)?)\s*(cm³|cm3|ml|mL|cc)/gi; let v;
+        const reV = /(\d+(?:[.,]\d+)?)\s*[x×]\s*(\d+(?:[.,]\d+)?)\s*[x×]\s*(\d+(?:[.,]\d+)?)\s*(cm|mm)\b[^.\n]{0,90}?(\d+(?:[.,]\d+)?)\s*(cm³|cm3|ml|mL|cc)/gi; let v;
         while ((v = reV.exec(t))) {
             const f = v[4].toLowerCase() === 'mm' ? 0.1 : 1;
             const dims = [v[1], v[2], v[3]].map(x => ({ d: numBR(x) * f, e: 0.5 * Math.pow(10, -casas(x)) * f }));
@@ -3273,6 +3275,9 @@ html[data-pp-viewer] #pp-urg { bottom: 40px; }`;
             const prod = dims.reduce((p, x) => p * x.d, 1);
             const vmin = dims.reduce((p, x) => p * Math.max(0, x.d - x.e), 1) * 0.52 * 0.97 - ev;
             const vmax = dims.reduce((p, x) => p * (x.d + x.e), 1) * 0.523 * 1.03 + ev;
+            // v1.70: "5.535 cm³" pode ser cinco mil (ponto de milhar) — se essa leitura fecha a conta, o laudo está certo
+            const milhar = /^\d{1,3}\.\d{3}$/.test(v[5]) ? Number(v[5].replace('.', '')) : null;
+            if (milhar != null && milhar >= vmin + ev - 0.5 && milhar <= vmax - ev + 0.5) continue;
             if (vol < vmin || vol > vmax) {
                 const certo = fmt(prod * 0.523, 1), fator = prod > 0 ? fmt(vol / prod, 2) : '–';
                 const r = add('medidas', 'grave', v.index, `Volume ${v[5]} ${v[6]} não confere com ${v[1]} × ${v[2]} × ${v[3]} ${v[4]}: com 0,523 dá ${certo} cm³ (o valor escrito equivale a fator ${fator}).`, `Corrigir para ${certo} ${v[6]}.`);
@@ -3371,7 +3376,7 @@ Procure:
 7. contradição interna (“sem X” e depois “X presente”), frase truncada ou palavra trocada pelo ditado que muda o sentido;
 8. campos de matriz não preenchidos (XX, ___);
 9. texto que NÃO pertence a um laudo (categoria "residuo_ia"): comentário de quem redigiu ou de IA, referência a ditado, áudio ou "imagem fornecida", dado declarado como "não informado/não descrito" fora do cabeçalho de indicação, medida ou cálculo atribuído ao aparelho ("estimado pelo aparelho"), instrução ao médico, marcação de chat (**, ##).
-Regras: aponte só o que está no texto; NÃO invente achados; NUNCA aponte medida ausente ou não informada (o médico não mede tudo) — só confira as medidas escritas; "trecho" deve ser cópia LITERAL e curta (até 120 caracteres) do laudo, para localizar; se estiver coerente, devolva lista vazia. Gravidade: "grave" = erro factual ou que pode mudar conduta (lado, sexo, medida, achado omitido na conclusão, técnica errada); "atencao" = provável erro menor ou ambíguo. No máximo 8 itens, mais importantes primeiro. Explicação e sugestão curtas (no máximo 25 palavras cada).`;
+Regras: aponte só o que está no texto; NÃO invente achados; quando a mensagem NÃO trouxer a linha de sexo, idade ou indicação, o dado apenas não está disponível para você — isso NÃO é contradição: não aponte que a impressão cita um dado clínico "que não consta na indicação"; volume: só aponte se a diferença para o elipsoide (0,52 a 0,523) passar de 10% — abaixo disso é arredondamento das medidas; achado do corpo ausente na conclusão: só aponte o que muda conduta ou seguimento — NÃO aponte variante anatômica nem achado incidental benigno sem conduta (ex.: desvio do eixo/escoliose leve, concha média bolhosa, cisto renal simples, hérnia hiatal pequena, otomastoidopatia crônica); NUNCA aponte medida ausente ou não informada (o médico não mede tudo) — só confira as medidas escritas; "trecho" deve ser cópia LITERAL e curta (até 120 caracteres) do laudo, para localizar; se estiver coerente, devolva lista vazia. Gravidade: "grave" = erro factual ou que pode mudar conduta (lado, sexo, medida, achado omitido na conclusão, técnica errada); "atencao" = provável erro menor ou ambíguo. No máximo 8 itens, mais importantes primeiro. Explicação e sugestão curtas (no máximo 25 palavras cada).`;
     const REV_ESP_CRIT = '\n' + CRIT_POLITICA;
     const REV_ESP = {
         US: `Contexto: ULTRASSONOGRAFIA. Atenção especial: órgãos descritos coerentes com a região do exame; Doppler — lado, vasos/segmentos, refluxo/trombose/estenose coerentes com a conclusão, IR/IP e velocidades plausíveis; carótidas — grau de estenose coerente com VPS/VDF/razão (consenso SRU); tireoide — TI-RADS de cada nódulo coerente com composição/ecogenicidade/forma/margens/focos e tamanho; volumes (tireoide, próstata, ovário, útero, bexiga/resíduo) coerentes com as medidas; obstétrico — biometria, idade gestacional e peso coerentes; mama — BI-RADS coerente.`,
@@ -3407,9 +3412,9 @@ Regras: aponte só o que está no texto; NÃO invente achados; NUNCA aponte medi
     // v1.33 — "falsos conhecidos" (guias de lançamento da recepção HAMC/LADI) + como usar o contexto do atendimento.
     // Validado em 26/10/2026: bateria de 24 laudos fictícios × Opus/Grok/Gemini (hoje × só regras × regras+contexto) e
     // 6 casos de laudo no exame/paciente errado — alarmes falsos de região zeraram e os erros reais continuaram 100% detectados.
-    const REV_VERSAO = 'C1';
+    const REV_VERSAO = 'C2'; // v1.70: calibração C2 (levantamento de 11/11 a 06/12/2026 — ver docs/12-REVISAO-IA.md)
     const FALSOS_SERV = {
-        US: `\nNOMES GENÉRICOS DE PROCEDIMENTO DO SERVIÇO (não definem a região nem o lado — não aponte "exame × região/lado" quando a região do laudo estiver dentro do que o nome cobre): US Estruturas superficiais = parede abdominal, região inguinal (1 código por lado), axila, região cervical/linfonodos, partes moles, músculo, nódulos/lipomas; US Órgãos superficiais = tireoide, bolsa escrotal/testículos, pênis; US Articular = 1 código por articulação (bilateral = 2 códigos; o nome não traz o lado); Doppler venoso ou arterial de MMII unilateral = 1 código por perna (bilateral = 2); Doppler de órgão ou estrutura isolada = território variável; Mamas com axilas = Mamas + Estruturas superficiais; Abdome total + pelve = códigos separados com laudo conjunto; Abdome inferior masculino = próstata via abdominal (próstata, vesículas seminais, resíduo). ATENÇÃO: esses nomes NÃO cobrem outras regiões — laudo de órgãos abdominais num exame de estruturas superficiais, laudo de abdome superior num exame de aparelho urinário (ou o inverso) etc. continuam sendo ERRO GRAVE (laudo/matriz no exame ou paciente errado).`,
+        US: `\nNOMES GENÉRICOS DE PROCEDIMENTO DO SERVIÇO (não definem a região nem o lado — não aponte "exame × região/lado" quando a região do laudo estiver dentro do que o nome cobre): US Estruturas superficiais = parede abdominal, região inguinal (1 código por lado), axila, região cervical/linfonodos, partes moles, músculo, nódulos/lipomas; US Órgãos superficiais = tireoide, bolsa escrotal/testículos, pênis; US Articular = 1 código por articulação (bilateral = 2 códigos; o nome não traz o lado) e cobre também músculo, tendão e partes moles do MESMO segmento do membro (ex.: ombro + braço, quadril + coxa, joelho + perna) — região cervical, parede abdominal ou outro membro NÃO estão cobertos; Doppler venoso ou arterial de MMII unilateral = 1 código por perna (bilateral = 2); Doppler de órgão ou estrutura isolada = território variável; Mamas com axilas = Mamas + Estruturas superficiais; Abdome total + pelve = códigos separados com laudo conjunto; Abdome inferior masculino = próstata via abdominal (próstata, vesículas seminais, resíduo). ATENÇÃO: esses nomes NÃO cobrem outras regiões — laudo de órgãos abdominais num exame de estruturas superficiais, laudo de abdome superior num exame de aparelho urinário (ou o inverso) etc. continuam sendo ERRO GRAVE (laudo/matriz no exame ou paciente errado).`,
         TC: `\nLANÇAMENTOS DO SERVIÇO: no SUS a TC de abdome total é lançada como abdome superior + abdome inferior (pelve); laudos conjuntos (ex.: tórax + abdome) cobrem a soma dos procedimentos. Não aponte "exame × região" por isso. Região do laudo FORA do que foi lançado continua sendo ERRO GRAVE (laudo no exame/paciente errado).`,
         GERAL: ''
     };
@@ -3430,10 +3435,7 @@ Regras: aponte só o que está no texto; NÃO invente achados; NUNCA aponte medi
         const br = iso => { const m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? `${m[3]}/${m[2]}/${m[1]}` : ''; };
         return `DATA DE HOJE (real, use esta): ${br(chaveDia(new Date()))}${c.dataExame ? `\nData deste exame: ${br(c.dataExame)}` : ''}
 Modalidade: ${c.tipo === 'TC' ? 'Tomografia computadorizada' : c.tipo === 'US' ? 'Ultrassonografia' : c.mod}
-Exame: ${c.exame}
-Sexo: ${c.sexo || 'não informado'}
-Idade: ${c.idade != null ? c.idade + ' anos' : 'não informada'}
-Indicação: ${c.indicacao || 'não informada'}${c.ctxAtend ? '\n' + c.ctxAtend : ''}
+Exame: ${c.exame}${c.sexo ? '\nSexo: ' + c.sexo : ''}${c.idade != null ? '\nIdade: ' + c.idade + ' anos' : ''}${c.indicacao ? '\nIndicação: ' + c.indicacao : ''}${c.ctxAtend ? '\n' + c.ctxAtend : ''}
 "Resultado crítico" marcado: ${c.critico ? 'sim' : 'não'}
 
 LAUDO:
@@ -3469,12 +3471,12 @@ ${c.texto}`;
     const JEV_COMUNS = {
         lado_corpo_conclusao: ['lateralidade', 'grave', 'O lado (direito/esquerdo) de algum achado na impressão/conclusão é diferente do lado descrito no corpo do laudo.'],
         lado_exame: ['lateralidade', 'grave', 'O nome do exame indica um lado (direito ou esquerdo) e o laudo descreve estruturas do lado oposto.'],
-        achado_omitido: ['corpo_conclusao', 'grave', 'Existe achado anormal relevante descrito no corpo do laudo que NÃO aparece na impressão/conclusão.'],
+        achado_omitido: ['corpo_conclusao', 'grave', 'Existe achado anormal relevante (que muda conduta ou seguimento) descrito no corpo do laudo que NÃO aparece na impressão/conclusão. (Variante anatômica e achado incidental benigno sem conduta — desvio do eixo leve, concha bolhosa, cisto renal simples, hérnia hiatal pequena — não contam.)'],
         conclusao_sem_base: ['corpo_conclusao', 'grave', 'A impressão/conclusão cita um achado que não foi descrito no corpo do laudo.'],
         conclusao_contradiz: ['corpo_conclusao', 'grave', 'A impressão/conclusão contradiz o corpo do laudo (por exemplo, diz normal havendo alteração descrita).'],
         medida_divergente: ['medidas', 'grave', 'Alguma medida citada na impressão/conclusão é diferente da mesma medida no corpo do laudo.'],
         unidade_implausivel: ['medidas', 'atencao', 'Há medida com unidade provavelmente errada (mm no lugar de cm ou o contrário) ou valor anatomicamente implausível.'],
-        volume_incoerente: ['medidas', 'atencao', 'Algum volume informado não confere com as três dimensões multiplicadas por 0,52 a 0,523 (elipsoide), mesmo considerando o arredondamento das medidas a uma casa decimal.'],
+        volume_incoerente: ['medidas', 'atencao', 'Algum volume informado difere em MAIS de 10% do produto das três dimensões multiplicado por 0,52 a 0,523 (elipsoide). Diferença de até 10% é arredondamento das medidas: isso é coerente, não é erro.'],
         unidade_grandeza: ['medidas', 'atencao', 'Há volume escrito com unidade de área ou linear (mm², cm², mm, cm), ou área escrita com unidade de volume ou linear (deveria ser mm² ou cm²).'],
         sexo_anatomia: ['sexo_anatomia', 'grave', 'O laudo descreve órgão incompatível com o sexo do paciente informado.'],
         regiao_errada: ['exame_texto', 'grave', 'O laudo descreve região anatômica ou tipo de exame diferente do nome do exame (provável matriz errada). Considere coberta a região quando estiver na soma dos "Procedimentos do mesmo atendimento" e quando o nome for genérico do serviço (US estruturas superficiais = parede, inguinal, axila, cervical, partes moles; órgãos superficiais = tireoide, bolsa escrotal; articular; Doppler de órgão ou estrutura isolada).'],
@@ -3532,7 +3534,7 @@ ${c.texto}`;
         try { return await iaProxy({ acao: CK[eng].acao, state, questions }); }
         catch (e) { if (eng === 'luna' && /OPENAI_API_KEY|nuvem 400 acao/.test(String(e.message))) lunaSemChave = true; if (eng === 'gdec' && /GEMINI_API_KEY|nuvem 400 acao/.test(String(e.message))) gdecFora = true; throw e; }
     }
-    const JUIZ_SEM = { jev: ['unidade_grandeza', 'esvaziamento_incoerente'], luna: ['unidade_grandeza', 'esvaziamento_incoerente', 'lado_exame'], gdec: ['unidade_grandeza', 'esvaziamento_incoerente'] };
+    const JUIZ_SEM = { jev: ['unidade_grandeza', 'esvaziamento_incoerente', 'fleischner_conduta'], luna: ['unidade_grandeza', 'esvaziamento_incoerente', 'lado_exame', 'fleischner_conduta'], gdec: ['unidade_grandeza', 'esvaziamento_incoerente', 'fleischner_conduta'] }; // v1.70 (C2): Fleischner sai dos juízes (12 ignorados, 0 corrigidos); Opus/Fable seguem com a tabela
     const JUIZ_MIN = { achado_omitido: 0.9 }; // v1.45: 16 ignorados × 3 corrigidos com média 0,79 → só acima de 0,9
     async function revJev(c, eng = 'jev') {
         const t0 = performance.now(), N = CK[eng].nome;
@@ -6294,7 +6296,7 @@ ${r.revisor === 'opus' ? '' : `<label title="Chama o Opus 5.5 sozinho em laudo e
             if (!txt) return null;
             const torax = /t[óo]rax|pulm|t[oó]rax/i.test(c.exame);
             const itens = txt.replace(/^Ficha Anamnese TC HAMC[^:]*?[—–-]\s*/i, '').split('|').map(x => x.replace(/\[\/?FICHA TC[^\]]*\]?/gi, '').trim()).filter(x => /^[^:]{2,40}:/.test(x))
-                .filter(x => /^(queixa|evolu|cirurgia|exame pr[ée]vio|protocolo|hist[óo]ri|comorbid|neoplasia)/i.test(x) || (torax && /^tabagismo/i.test(x)))
+                .filter(x => /^(queixa|evolu|cirurgia|exame pr[ée]vio|hist[óo]ri|comorbid|neoplasia)/i.test(x) || (torax && /^tabagismo/i.test(x)))
                 .map(x => x.slice(0, 140));
             return itens.length ? itens.join(' | ').slice(0, 600) : null;
         })().catch(() => null);
@@ -7726,6 +7728,6 @@ ${BLOCKS.map(([k, n, d]) => `<label class="pp-tog"><input type="checkbox" data-b
         setInterval(checar, 6 * 3600000);
     })('PACS Plus', 'https://raw.githubusercontent.com/Gaspar-Radio/pacs-plus/main/pacs-plus.user.js');
 
-    if (window.__PP_TEST__) window.__PP_TEST__.api = { eaPintar, eaTesteSet: (linhas, dia) => { eaLinhas = linhas; eaDia = dia; eaOk = true; eaEm = Date.now(); }, eaHoje, alMotivo, alEstado, alAtualizar, alTick, alRotulo, alGuarda, alPintarNovos, alGet: () => ({ arr: alArr, em: alEm, sig: alSig, falhas: alFalhas, prox: alProx, mudouEm: alMudouEm, novos: [...alNovos], mot: alMot }), alSet: o => { if ('uso' in o) alUso = o.uso; if ('em' in o) alEm = o.em; if ('prox' in o) alProx = o.prox; if ('falhas' in o) alFalhas = o.falhas; if ('mudouEm' in o) alMudouEm = o.mudouEm; }, crAplicar, crGrupoDoExame, residuoIA, resLista, resSalvar, resExcecaoAdd, resNuvemBaixar, resVigiar, resProposta, RES_KEY, RES_MOT_EXC, conferenciaRapida, crLista, crLimpar, crTick, CR_PADRAO, CR_KEY, quemLiberou, selosLista, clsPainel, lpSecMarcas, lpPickLista, lpmDeLinha, lpAbrirForm, lpTelaHtml, refsDoExame, meuUsuCodigo, lpTesteSet: (r, k, t) => { if (r) lpRows = r; if (k) lpMarcas = k; if (t !== undefined) lpTela = t; }, tgEnviar, tgServidor, chegMsg, chegProcessar, chegPrimeiro, flClassificar, flCabecalho, flMenu, flLimpar, flPagina, ocultarLinhasLista, lpPainel, lpResumir, flGet: () => ({ ex: flEx, sit: flSit, stat: flStat, pac: flPac }), flSet: (e, t) => { flEx = new Set(e || []); flSit = new Set(t || []); }, revJev, triagemAcesa, revisar, hiAtualizar, hiPares, hiSerPedir, hlSerPedir, hlPintarSeries, hlAplicarFiltro, refsServico, MOT_CAT, serIconesLista, serBuscar, serPedirGrupo, hlAbrir, histAcoes, pintarHistAcoes, hlPintarContagens, ppBalaoNum, radiantPronto, regrasLaudo, juntarAchados, chegCiclo, chegEstado, chegHist, chegJanelas, proximaJanela, iniciais, usCurto, chegTestePaciente, urgCiclo, urgProcessar, urgTick, urgEstado, urgSalvar, urgBanner, urgMsg, aplicarPrazosLista, naEscalaData, tcEhMeu, urgLer, get cfg() { return cfg; }, saveCfg, loadCfg: () => recarregarCfg(),
+    if (window.__PP_TEST__) window.__PP_TEST__.api = { eaPintar, eaTesteSet: (linhas, dia) => { eaLinhas = linhas; eaDia = dia; eaOk = true; eaEm = Date.now(); }, eaHoje, alMotivo, alEstado, alAtualizar, alTick, alRotulo, alGuarda, alPintarNovos, alGet: () => ({ arr: alArr, em: alEm, sig: alSig, falhas: alFalhas, prox: alProx, mudouEm: alMudouEm, novos: [...alNovos], mot: alMot }), alSet: o => { if ('uso' in o) alUso = o.uso; if ('em' in o) alEm = o.em; if ('prox' in o) alProx = o.prox; if ('falhas' in o) alFalhas = o.falhas; if ('mudouEm' in o) alMudouEm = o.mudouEm; }, crAplicar, crGrupoDoExame, revMensagem, revSistema, contextoAtendimento, JUIZ_SEM, REV_VERSAO, residuoIA, resLista, resSalvar, resExcecaoAdd, resNuvemBaixar, resVigiar, resProposta, RES_KEY, RES_MOT_EXC, conferenciaRapida, crLista, crLimpar, crTick, CR_PADRAO, CR_KEY, quemLiberou, selosLista, clsPainel, lpSecMarcas, lpPickLista, lpmDeLinha, lpAbrirForm, lpTelaHtml, refsDoExame, meuUsuCodigo, lpTesteSet: (r, k, t) => { if (r) lpRows = r; if (k) lpMarcas = k; if (t !== undefined) lpTela = t; }, tgEnviar, tgServidor, chegMsg, chegProcessar, chegPrimeiro, flClassificar, flCabecalho, flMenu, flLimpar, flPagina, ocultarLinhasLista, lpPainel, lpResumir, flGet: () => ({ ex: flEx, sit: flSit, stat: flStat, pac: flPac }), flSet: (e, t) => { flEx = new Set(e || []); flSit = new Set(t || []); }, revJev, triagemAcesa, revisar, hiAtualizar, hiPares, hiSerPedir, hlSerPedir, hlPintarSeries, hlAplicarFiltro, refsServico, MOT_CAT, serIconesLista, serBuscar, serPedirGrupo, hlAbrir, histAcoes, pintarHistAcoes, hlPintarContagens, ppBalaoNum, radiantPronto, regrasLaudo, juntarAchados, chegCiclo, chegEstado, chegHist, chegJanelas, proximaJanela, iniciais, usCurto, chegTestePaciente, urgCiclo, urgProcessar, urgTick, urgEstado, urgSalvar, urgBanner, urgMsg, aplicarPrazosLista, naEscalaData, tcEhMeu, urgLer, get cfg() { return cfg; }, saveCfg, loadCfg: () => recarregarCfg(),
         comBotoesLaudo, revCarbon, serLer, serVelho, serVis, serMem, revGemini, revArgon, rodarMaster, geminiNome, renderRevisao, hashTxt, revVigiar, conferenciaRapida, agendarConferencia, aplicarTrocas, achadoResolvido, conferirAplicadas, pendencias, achadosAtuais, chaveAchado, pedidoOpus, corrigirIA, enviarPedido, pedirCorrecao, revFable, cronometroLeve, slaFaixa, get revAtual() { return revAtual; }, set revAtual(v) { revAtual = v; } };
 })();
