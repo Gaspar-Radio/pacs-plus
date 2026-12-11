@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PACS LADI - Plus (visual, pesquisa e calculadoras)
 // @namespace    http://tampermonkey.net/
-// @version      1.68.0
+// @version      1.69.0
 // @description  Substitui o Stylus, o “AM2 - Otimizar textos e colunas” e o “AM2 - Recolher painel de série única” por ajustes liga/desliga que localizam colunas e campos pelo NOME (não pela posição), + pesquisa rápida (Radiopaedia, e-Anatomy, Radiology Assistant…), links rápidos, calculadoras radiológicas, monitor de TC urgente e aviso de chegada do 1º paciente de US (ntfy).
 // @author       Dr. Gabriel Gaspar
 // @match        *://pacs.ladi.org.br/*
@@ -355,6 +355,10 @@ html body .v-dialog__content .row.pp-rodape.pp-rodape.pp-rodape > .v-btn.v-btn.p
 #pp-rev .pr-f.gdec { background: #134e4a; color: #99f6e4; }
 #pp-rev .pr-tri { margin-top: 6px; font-size: 11.5px; color: #94a3b8; } #pp-rev .pr-tri > button { background: none; border: 0; color: #94a3b8; cursor: pointer; font: inherit; padding: 2px 0; text-align: left; }
 #pp-rev .pr-tri > button:hover { color: #e2e8f0; } #pp-rev .pr-tri-l { padding: 3px 8px; border-left: 2px solid #334155; margin: 3px 0 0 4px; color: #cbd5e1; }
+#pp-rev .pr-resbox { flex-basis: 100%; display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; font-size: 11.5px; color: #cbd5e1; }
+#pp-rev .pr-resbox textarea { width: 100%; margin-top: 3px; background: #0f172a; color: #e2e8f0; border: 1px solid #334155; border-radius: 5px; font: inherit; padding: 4px 6px; resize: vertical; }
+#pp-rev .pr-resbox .pr-resb { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; }
+.pp-rod-conf { position: relative; } .pp-rod-conf .pp-res-n { position: absolute; top: -5px; right: -5px; min-width: 15px; height: 15px; padding: 0 3px; border-radius: 8px; background: #f59e0b; color: #1f2937; font: 700 10px/15px -apple-system, "Segoe UI", Roboto, sans-serif; text-align: center; }
 #pp-rev .pr-cfgbox { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 6px 8px; border: 1px dashed #334155; border-radius: 6px; }
 #pp-rev .pr-alt { margin: 6px 10px 0; padding: 6px 8px; border-radius: 6px; background: #422006; border: 1px solid #b45309; color: #fde68a; display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
 #pp-rev .pr-ped { padding: 8px 10px 2px; }
@@ -2934,7 +2938,7 @@ html[data-pp-viewer] #pp-urg { bottom: 40px; }`;
     // desliga ao colar/ao Liberar, Gemini pausado, modo Jev + Claude. Revisão pelos botões "🛡 Conferir" e "✔ Liberar c/ IA" ao lado do Liberar.
     if (cfg.rev && !cfg.rev.mig125) { cfg.rev = Object.assign(revCfg(), { noLiberar: false, aoColar: false, gemini: false, modo: 'completo', mig125: true }); try { saveCfg(); } catch (e) { /* ok */ } }
     const CAT_NOME = {
-        campo_vazio: 'Campo não preenchido', sexo_anatomia: 'Sexo × anatomia', lateralidade: 'Lateralidade',
+        campo_vazio: 'Campo não preenchido', residuo_ia: 'Texto de IA / rascunho', sexo_anatomia: 'Sexo × anatomia', lateralidade: 'Lateralidade',
         exame_texto: 'Exame × texto', corpo_conclusao: 'Corpo × conclusão', medidas: 'Medidas / unidades',
         classificacao: 'Classificação', redacao_sentido: 'Redação / ditado', critico: 'Resultado crítico', padrao: 'Padrão do serviço', outro: 'Outro'
     };
@@ -3079,12 +3083,152 @@ html[data-pp-viewer] #pp-urg { bottom: 40px; }`;
         });
         return out;
     }
+    // =====================================================================
+    // v1.69 — RESÍDUO DE IA ("Texto de IA / rascunho")
+    // Frases que a IA redatora deixa no laudo e que não são texto de laudo: referência à fonte ("conforme imagem fornecida"),
+    // voz de assistente ("segue o laudo"), formatação de chat (**, ##), lacuna declarada ("não informado"), dúvida do
+    // redator ("assumindo que") e atribuição ao aparelho ("volume estimado pelo aparelho" — quem mede é o médico).
+    // Regra fixa (sem IA, instantânea): roda em toda revisão, sozinha ao colar/editar (selo no botão 🛡 Conferir), na
+    // conferência rápida depois de uma correção aplicada e sobre o texto proposto pelas IAs antes de aplicar.
+    // Lista do usuário (frases extras + exceções): neste computador (localStorage) e, com o login da Agenda, na nuvem
+    // (tabela plus_listas, chave residuo_ia — só frases, nenhum dado de paciente).
+    // =====================================================================
+    const RES_KEY = 'pp_res_lista_v1';
+    const RES_MOT_EXC = 'frase é do meu modelo — não avisar mais';
+    const RES_L = '(?<![A-Za-zÀ-ÿ])', RES_R = '(?![A-Za-zÀ-ÿ])';
+    const RES_QUEM = '(?:m[ée]dic[oa]|usu[áa]ri[oa]|radiologista|examinador[a]?|operador[a]?|solicitante)';
+    const RES_FAM = [
+        { id: 'fonte', nome: 'referência à fonte', grav: 'grave', sug: 'Remover: o laudo descreve o exame, não a origem do texto.', re: [
+            RES_L + '(?:conforme|segundo|de acordo com|com base (?:em|n[ao]s?)|a partir d[ao]s?|basead[oa] (?:em|n[ao]s?))\\s+(?:[ao]s?\\s+)?(?:image(?:m|ns)|fotos?|prints?|relato|ditado|descri[çc][ãa]o|transcri[çc][ãa]o|[áa]udio|informa[çc][õo]es|dados|texto|medidas)\\s+(?:(?:fornecid|enviad|anexad|disponibilizad|apresentad|recebid|ditad|informad|repassad)[oa]s?|d[oa]\\s+' + RES_QUEM + ')' + RES_R,
+            RES_L + '(?:conforme|segundo)\\s+(?:o\\s+)?(?:informado|ditado|relatado|descrito|repassado)\\s+pel[oa]\\s+' + RES_QUEM + RES_R,
+            RES_L + '(?:conforme|segundo|de acordo com)\\s+(?:o\\s+)?(?:ditado|[áa]udio|a transcri[çc][ãa]o)' + RES_R,
+            RES_L + '(?:n[ao]s?\\s+)?image(?:m|ns)\\s+(?:fornecid|enviad|anexad|disponibilizad)as?' + RES_R] },
+        { id: 'assistente', nome: 'voz de assistente', grav: 'grave', sug: 'Remover: é fala de quem redigiu, não texto de laudo.', re: [
+            RES_L + '(?:segue(?:m)?\\s+(?:abaixo\\s+)?(?:o\\s+|a\\s+)?(?:pr[ée]-?laudo|laudo|vers[ãa]o|sugest[ãa]o)|aqui est[áa]|caso (?:deseje|queira|prefira|necess[áa]rio,? posso)|se (?:preferir|desejar|quiser)|posso (?:ajustar|adaptar|reescrever|revisar|incluir|detalhar)|pr[ée]-?laudo|rascunho|sugest[ãa]o de laudo|revis(?:ar|e|ado) antes de liberar|como (?:uma?\\s+)?(?:ia|intelig[êe]ncia artificial|modelo de linguagem|assistente)|n[ãa]o tenho acesso|n[ãa]o (?:[ée] poss[íi]vel|consigo) (?:avaliar|visualizar|ver) (?:as imagens|sem as imagens)|fico [àa] disposi[çc][ãa]o|espero (?:que|ter)|vers[ãa]o (?:final|revisada|corrigida))' + RES_R] },
+        { id: 'formato', nome: 'formatação de chat', grav: 'grave', sug: 'Remover a marcação.', flags: 'gim', re: [
+            '\\*\\*|^#{1,4}\\s|```|^\\*\\s|\\{\\{[^}\\n]{0,40}\\}\\}|\\[(?:inserir|preencher|completar|medida|lado|valor|data|nome)[^\\]\\n]{0,40}\\]|<(?:inserir|preencher|completar|medida|lado|valor)[^>\\n]{0,40}>'] },
+        { id: 'lacuna', nome: 'lacuna declarada', grav: 'atencao', sug: 'Preencher com o dado ou retirar a frase.', re: [
+            RES_L + 'n[ãa]o\\s+(?:foi\\s+|foram\\s+)?(?:informad|descrit|fornecid|especificad|mencionad|disponibilizad)[oa]s?' + RES_R,
+            RES_L + '(?:n[ãa]o consta(?:m)?|dados? ausentes?|sem informa[çc][ãa]o|a (?:definir|preencher)|a confirmar(?=\\s*(?:[.)\\];,]|$))|N\\/A)' + RES_R] },
+        { id: 'duvida', nome: 'dúvida do redator', grav: 'atencao', sug: 'Confirmar o que foi ditado e reescrever a frase.', re: [
+            RES_L + '(?:provavelmente (?:se )?refere(?:-se)?|assumindo(?:-se)? que|interpretad[oa] como|(?:poss[íi]vel|prov[áa]vel) erro de (?:ditado|digita[çc][ãa]o|transcri[çc][ãa]o)|termo (?:ditado )?incerto)' + RES_R,
+            '\\[(?:inaud[íi]vel|ileg[íi]vel|\\?)\\]|\\(sic\\)'] },
+        { id: 'aparelho', nome: 'atribuição ao aparelho', grav: 'atencao', sug: 'Retirar a atribuição: quem mede é o médico; o aparelho só faz o cálculo.', re: [
+            RES_L + '(?:estimad|calculad|medid|fornecid|aferid|obtid|mensurad|determinad)[oa]s?\\s+(?:automaticamente\\s+)?pel[oa]\\s+(?:pr[óo]pri[oa]\\s+)?(?:aparelho|equipamento|software|m[áa]quina|ultrassom|tom[óo]grafo)' + RES_R + '(?:\\s+de(?=\\s+\\d))?',
+            RES_L + '(?:segundo|conforme|de acordo com)\\s+o\\s+(?:aparelho|equipamento|software)' + RES_R,
+            RES_L + '(?:medida|c[áa]lculo|estimativa)\\s+autom[áa]tic[oa]\\s+d[oa]\\s+(?:aparelho|equipamento|software)' + RES_R] }
+    ];
+    const RES_CAB = /^\s*(?:indica[çc][ãa]o|dados? cl[íi]nicos?|hist[óo]ria|hist[óo]rico|informa[çc][õo]es cl[íi]nicas?|motivo|quadro cl[íi]nico|hip[óo]tese)[^:\n]{0,30}:/i;
+    const RES_EMOJI = (() => { try { return new RegExp('\\p{Extended_Pictographic}', 'gu'); } catch (e) { return null; } })();
+    const resLimpar = l => {
+        const arr = x => (Array.isArray(x) ? x : []).map(s => String(s == null ? '' : s).replace(/\s+/g, ' ').trim().slice(0, 160)).filter(s => s.length >= 3).slice(0, 200);
+        return l && typeof l === 'object' ? { extras: arr(l.extras), excecoes: arr(l.excecoes) } : null;
+    };
+    function resLista() {
+        try { const l = resLimpar(JSON.parse(localStorage.getItem(RES_KEY) || 'null')); if (l) return l; } catch (e) { /* volta ao vazio */ }
+        return { extras: [], excecoes: [] };
+    }
+    // chave da frase para a lista de exceções: sem acento, minúscula, números viram # (a frase do modelo vale com qualquer medida)
+    const resChave = s => norm(s).replace(/\d+(?:,\d+)?/g, '#').slice(0, 160);
+    const resEscapar = s => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    // frase digitada pelo usuário → regex que ignora acento e caixa
+    const resReFrase = s => {
+        const mapa = { a: '[aáàâãä]', e: '[eéèêë]', i: '[iíìîï]', o: '[oóòôõö]', u: '[uúùûü]', c: '[cç]' };
+        const corpo = norm(s).split('').map(ch => mapa[ch] || (ch === ' ' ? '\\s+' : resEscapar(ch))).join('');
+        return corpo ? new RegExp(RES_L + corpo + RES_R, 'gi') : null;
+    };
+    function residuoIA(t, lst) {
+        const out = [], vistos = new Set(), l = lst || resLista();
+        const exc = l.excecoes.map(resChave).filter(Boolean);
+        const linhaDe = i => { const a = t.lastIndexOf('\n', i - 1) + 1; let b = t.indexOf('\n', i); if (b < 0) b = t.length; return t.slice(a, b); };
+        const por = (fam, m) => {
+            const termo = m[0].replace(/\s+/g, ' ').trim(); if (!termo) return;
+            if (fam.id === 'lacuna' && RES_CAB.test(linhaDe(m.index))) return; // "Indicação: não informada" é cabeçalho, não resíduo
+            const fr = resChave(frase(t, m.index));
+            if (exc.some(x => fr.includes(x))) return;
+            const k = fam.id + '|' + norm(termo); if (vistos.has(k)) return; vistos.add(k);
+            const h = { fam: fam.id, grav: fam.grav, idx: m.index, termo, msg: `Texto de IA/rascunho (${fam.nome}): “${termo}”.`, sug: fam.sug };
+            if (fam.id === 'aparelho') {
+                // correção em 1 clique: tira só a atribuição e mantém o número — "estimado pelo aparelho de 32 cm³" → "estimado em 32 cm³"
+                const x = /^(\S+)\s+(?:automaticamente\s+)?pel[oa]\s+(?:pr[óo]pri[oa]\s+)?\S+(\s+de)?$/i.exec(termo);
+                if (x) h.fix = { busca: m[0], troca: x[1] + (x[2] ? ' em' : ''), pos: m.index };
+            }
+            out.push(h);
+        };
+        RES_FAM.forEach(fam => fam.re.forEach(src => { const re = new RegExp(src, fam.flags || 'gi'); let m; while ((m = re.exec(t)) && out.length < 12) { por(fam, m); if (!m[0]) re.lastIndex++; } }));
+        if (RES_EMOJI) { RES_EMOJI.lastIndex = 0; const m = RES_EMOJI.exec(t); if (m) por(RES_FAM[2], m); }
+        l.extras.forEach(s => { const re = resReFrase(s); let m; if (re) while ((m = re.exec(t)) && out.length < 12) { por({ id: 'lista', nome: 'frase da sua lista', grav: 'atencao', sug: 'Conferir a frase.' }, m); if (!m[0]) re.lastIndex++; } });
+        return out.sort((a, b) => a.idx - b.idx).slice(0, 8);
+    }
+    const resHeaders = n => ({ apikey: n.key, Authorization: 'Bearer ' + n.tok, 'content-type': 'application/json' });
+    async function resNuvemBaixar() {
+        const n = sessaoNuvemPlus();
+        if (!n) return false;
+        try {
+            const r = await fetch(n.url + '/rest/v1/plus_listas?chave=eq.residuo_ia&select=dados', { headers: resHeaders(n) });
+            if (!r.ok) return false;
+            const d = await r.json().catch(() => []);
+            const l = resLimpar(Array.isArray(d) && d[0] ? d[0].dados : null);
+            if (l) localStorage.setItem(RES_KEY, JSON.stringify(l));
+            return !!l;
+        } catch (e) { return false; }
+    }
+    async function resSalvar(lista) {
+        const l = resLimpar(lista) || { extras: [], excecoes: [] };
+        try { localStorage.setItem(RES_KEY, JSON.stringify(l)); } catch (e) { /* segue */ }
+        resUltHash = null; // refaz o selo do botão com a lista nova
+        const n = sessaoNuvemPlus();
+        if (!n) return 'local';
+        try {
+            const r = await fetch(n.url + '/rest/v1/plus_listas?on_conflict=chave', { method: 'POST', headers: Object.assign({ Prefer: 'resolution=merge-duplicates,return=minimal' }, resHeaders(n)),
+                body: JSON.stringify({ chave: 'residuo_ia', dados: l, updated_at: new Date().toISOString() }) });
+            return r.ok ? 'nuvem' : 'falha';
+        } catch (e) { return 'falha'; }
+    }
+    // "frase é do meu modelo — não avisar mais": guarda a frase inteira (não o termo), para só ela deixar de avisar
+    function resExcecaoAdd(trecho) {
+        const fr = String(trecho || '').replace(/\s+/g, ' ').trim(); if (fr.length < 3) return Promise.resolve('vazio');
+        const l = resLista();
+        if (!l.excecoes.some(x => resChave(x) === resChave(fr))) l.excecoes.push(fr.slice(0, 160));
+        return resSalvar(l);
+    }
+    // Selo no botão 🛡 Conferir do rodapé: só a regra fixa, sem IA, com o texto parado por um ciclo (~1,5 s). Sem som, sem janela.
+    let resUltHash = null, resPendHash = null, resUltHits = [];
+    function resSelo() {
+        const b = document.querySelector('.v-dialog__content .pp-rod-conf');
+        if (!b) return;
+        let s = b.querySelector('.pp-res-n');
+        if (!resUltHits.length) { if (s) s.remove(); return; }
+        if (!s) { s = document.createElement('span'); s.className = 'pp-res-n'; b.appendChild(s); }
+        const n = String(resUltHits.length);
+        if (s.textContent !== n) s.textContent = n;
+        const tit = 'Texto de IA / rascunho no laudo (clique para conferir): ' + resUltHits.map(h => '“' + h.termo + '”').join(' · ');
+        if (s.title !== tit) s.title = tit;
+    }
+    function resVigiar() {
+        const ed = on('revisaoIA') ? editorLaudo() : null;
+        if (!ed) { resUltHash = resPendHash = null; resUltHits = []; return; }
+        const txt = htmlParaTexto(ed.getData()), h = hashTxt(txt);
+        if (h !== resUltHash) {
+            if (h !== resPendHash) { resPendHash = h; resSelo(); return; } // espera o texto parar
+            resUltHash = h; resUltHits = txt.length < 30 ? [] : residuoIA(txt);
+        }
+        resSelo();
+    }
+    if (!(window.__PP_TEST__ && window.__PP_TEST__.semTimers)) {
+        setInterval(() => { try { resVigiar(); } catch (e) { /* nunca atrapalha o laudo */ } }, 1500);
+        setTimeout(() => { resNuvemBaixar(); }, 11000);
+        setInterval(() => { resNuvemBaixar(); }, 30 * 60000);
+    }
+
     function regrasLaudo(c) {
         const t = c.texto, tn = norm(t), ex = norm(c.exame), out = [];
         const add = (categoria, gravidade, idx, explicacao, sugestao) => { const it = { categoria, gravidade, trecho: idx >= 0 ? frase(t, idx) : '', explicacao, sugestao: sugestao || '', fontes: ['regra'] }; out.push(it); return it; };
         if (t.length < 30) { add('outro', 'atencao', -1, 'Laudo vazio ou muito curto.', ''); return out; }
         let m = t.match(/\b[Xx]{2,}\b|_{3,}|\[\s*\]|\(\s*\)|\?{2,}/);
         if (m) add('campo_vazio', 'grave', m.index, `Campo de matriz não preenchido (“${m[0]}”).`, 'Preencher ou remover.');
+        // v1.69 — resíduo de IA (frases que a IA redatora deixa no laudo); "aparelho" traz a correção em 1 clique
+        residuoIA(t).forEach(h => { const it = add('residuo_ia', h.grav, h.idx, h.msg, h.sug); it.res = h.fam; if (h.fix) it.fix = h.fix; });
         const fem = /\b(utero|uterin[oa]s?|ovari[oa]s?|endometri[oa]l?|miometri[oa]l?|tubas? uterinas?|colo uterino|anexos uterinos)\b/;
         const masc = /\b(prostat\w*|testicul\w*|testiculo\w*|epididim\w*|vesiculas? seminais|bolsa escrotal|escrot\w*)\b/;
         if (/^MASC/.test(c.sexo)) { const r = tn.match(fem); if (r) add('sexo_anatomia', 'grave', t.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').indexOf(r[0]), `Paciente do sexo masculino com estrutura feminina citada (“${r[0]}”).`, 'Conferir paciente/matriz.'); }
@@ -3225,7 +3369,8 @@ Procure:
 5. classificações (TI-RADS, BI-RADS, O-RADS, Bosniak, LI-RADS, Fleischner, Lung-RADS etc.) incoerentes com a descrição;
 6. texto de outra região/exame (matriz errada) ou técnica incompatível com o nome do exame;
 7. contradição interna (“sem X” e depois “X presente”), frase truncada ou palavra trocada pelo ditado que muda o sentido;
-8. campos de matriz não preenchidos (XX, ___).
+8. campos de matriz não preenchidos (XX, ___);
+9. texto que NÃO pertence a um laudo (categoria "residuo_ia"): comentário de quem redigiu ou de IA, referência a ditado, áudio ou "imagem fornecida", dado declarado como "não informado/não descrito" fora do cabeçalho de indicação, medida ou cálculo atribuído ao aparelho ("estimado pelo aparelho"), instrução ao médico, marcação de chat (**, ##).
 Regras: aponte só o que está no texto; NÃO invente achados; NUNCA aponte medida ausente ou não informada (o médico não mede tudo) — só confira as medidas escritas; "trecho" deve ser cópia LITERAL e curta (até 120 caracteres) do laudo, para localizar; se estiver coerente, devolva lista vazia. Gravidade: "grave" = erro factual ou que pode mudar conduta (lado, sexo, medida, achado omitido na conclusão, técnica errada); "atencao" = provável erro menor ou ambíguo. No máximo 8 itens, mais importantes primeiro. Explicação e sugestão curtas (no máximo 25 palavras cada).`;
     const REV_ESP_CRIT = '\n' + CRIT_POLITICA;
     const REV_ESP = {
@@ -3270,7 +3415,7 @@ Regras: aponte só o que está no texto; NÃO invente achados; NUNCA aponte medi
     };
     const CTX_REGRA = `\nCONTEXTO DO ATENDIMENTO (só quando vier na mensagem): (a) "Procedimentos do mesmo atendimento" = códigos lançados no mesmo dia; o laudo pode ser CONJUNTO e cobrir a soma deles — só aceite diferença de região quando coberta pela soma; região fora da soma = ERRO GRAVE; não exija que o laudo descreva regiões de outros procedimentos (podem ter laudo próprio). (b) "Contraste registrado" informa só se houve contraste e a via; não deduza fases. (c) "Ficha de anamnese" traz dados do paciente; use só para apontar contradição EXPLÍCITA com o laudo (ex.: órgão retirado descrito como presente). Sem contexto, não conclua nada sobre ele.`;
     const revSistema = (c, extra) => { const rf = refsDoExame(c); return REV_BASE + REV_ESP_CRIT + (FALSOS_SERV[c.tipo] || '') + CTX_REGRA + '\n' + REV_ESP[c.tipo] + (c.tipo !== 'TC' && ehUro(c) ? '\n' + REV_PATCH_URO : '') + (rf ? '\nREFERÊNCIAS APROVADAS PELO SERVIÇO (use para conferir; não cobre o que não foi medido):\n' + rf : '') + (extra || ''); };
-    const REV_CATS = ['lateralidade', 'sexo_anatomia', 'corpo_conclusao', 'medidas', 'classificacao', 'exame_texto', 'redacao_sentido', 'campo_vazio', 'padrao', 'outro'];
+    const REV_CATS = ['lateralidade', 'sexo_anatomia', 'corpo_conclusao', 'medidas', 'classificacao', 'exame_texto', 'redacao_sentido', 'campo_vazio', 'residuo_ia', 'padrao', 'outro'];
     const REV_TOOL = {
         name: 'revisao', description: 'Registra os possíveis erros de incompatibilidade encontrados no laudo (lista vazia se coerente).',
         input_schema: { type: 'object', properties: { achados: { type: 'array', items: { type: 'object', properties: {
@@ -3336,7 +3481,8 @@ ${c.texto}`;
         contradicao_interna: ['redacao_sentido', 'grave', 'O laudo afirma e nega o mesmo achado em trechos diferentes.'],
         frase_sem_sentido: ['redacao_sentido', 'atencao', 'Há frase truncada, sem sentido ou palavra trocada pelo ditado que altera o significado.'],
         classificacao_incoerente: ['classificacao', 'grave', 'Alguma classificação (TI-RADS, BI-RADS, O-RADS, Bosniak, LI-RADS, Fleischner) é incoerente com a descrição do achado. (No ACR TI-RADS, nódulo espongiforme = 0 ponto = TR1: isso é coerente, não é erro.)'],
-        campo_vazio: ['campo_vazio', 'grave', 'O laudo contém campo de modelo não preenchido (XX, ___, colchetes vazios).']
+        campo_vazio: ['campo_vazio', 'grave', 'O laudo contém campo de modelo não preenchido (XX, ___, colchetes vazios).'],
+        texto_nao_laudo: ['residuo_ia', 'atencao', 'O laudo contém frase que não é texto de laudo: comentário de quem redigiu ou de uma IA, referência a ditado ou a imagem fornecida, dado declarado como não informado ou não descrito, medida ou cálculo atribuído ao aparelho, instrução ao médico ou marcação de chat. (Frases como "não visualizado", "não caracterizado" e "indicação: não informada" são normais em laudo: não contam.)']
     };
     const JEV_ESP = {
         URO: { esvaziamento_incoerente: ['padrao', 'grave', 'A classificação do resíduo pós-miccional ou do esvaziamento vesical não segue: resíduo 0–30 mL desprezível, 31–80 pequeno, 81–150 moderado, 151–300 acentuado, acima de 300 muito acentuado; esvaziamento satisfatório se eliminou 80% ou mais do volume pré-miccional, senão incompleto.'],
@@ -3656,6 +3802,7 @@ TAREFA AGORA: CORRIGIR o laudo (não só apontar). Regras:
 • "original" = cópia LITERAL exata de um trecho contínuo do laudo, dentro de um único parágrafo, com 4–30 palavras, que apareça UMA só vez; "novo" = o mesmo trecho já corrigido.
 • Se a correção depender de informação que o laudo não tem (qual lado é o certo, uma medida que falta), NÃO troque: explique em "observacao".
 • Siga o padrão do serviço quando aplicável.
+• "novo" é SÓ texto de laudo: sem comentário seu, sem "não informado", sem citar ditado ou imagem fornecida e sem atribuir medida ou cálculo ao aparelho.
 ${completa ? '• Revisão COMPLETA: corrija também qualquer outro erro de incompatibilidade que encontrar no laudo inteiro (lado, corpo × conclusão, medidas, classificação, padrão do serviço).' : '• Corrija apenas os itens listados.'}
 Responda SEMPRE chamando a ferramenta "correcao" uma única vez.`);
         let d;
@@ -3685,6 +3832,7 @@ Responda SEMPRE chamando a ferramenta "correcao" uma única vez.`);
         padrao: ['é meu estilo', 'não se aplica a este exame'],
         critico: ['não é crítico', 'já comunicado'],
         campo_vazio: ['não se aplica a este exame'],
+        residuo_ia: [RES_MOT_EXC, 'texto está correto'],
         outro: ['laudo conjunto', 'nome genérico']
     };
     const MOT_GERAL = ['IA errou', 'irrelevante'];
@@ -3724,6 +3872,7 @@ Regras:
 • Para INSERIR: use como "original" o fim literal do parágrafo de referência e em "novo" repita esse trecho seguido do texto novo; use "\\n" em "novo" para começar parágrafo novo.
 • Para reescrever vários parágrafos, uma troca por parágrafo. No máximo 20 trocas.
 • Mantenha o estilo, a terminologia e a formatação do laudo (caixa alta onde já houver).
+• "novo" é SÓ texto de laudo: sem comentário seu, sem "não informado", sem citar ditado ou imagem fornecida e sem atribuir medida ou cálculo ao aparelho.
 • Se o pedido for uma PERGUNTA ou revisão sem mudança necessária, devolva trocas vazias e responda em "observacao" (curta, objetiva).
 Responda SEMPRE chamando a ferramenta "correcao" uma única vez.`;
     async function pedidoOpus(c, pedido, tentativa = 1, esforco = 'medium', nivel = 'opus') {
@@ -3783,7 +3932,12 @@ Responda SEMPRE chamando a ferramenta "correcao" uma única vez.`;
     async function conferenciaRapida(r) {
         let c = null; try { c = contextoLaudo(); } catch (e) { c = null; }
         const engs = ['jev', 'luna'].filter(e => (r.ativos || []).includes(e) && !(e === 'luna' && lunaSemChave));
-        if (!c || c.exa !== r.exa || c.texto.length < 30 || !engs.length) { r.conf = null; if (revAtual === r) renderRevisao(); return; }
+        if (!c || c.exa !== r.exa || c.texto.length < 30) { r.conf = null; if (revAtual === r) renderRevisao(); return; }
+        // v1.69 — o texto corrigido também passa pela regra de resíduo de IA (a própria correção pode ter trazido uma frase dessas)
+        const jaRes = achadosAtuais(r).some(a => a.categoria === 'residuo_ia' && (r.ignorados.has(chaveAchado(a)) || !achadoResolvido(r, a)));
+        const resH = jaRes ? [] : residuoIA(c.texto);
+        const resP = resH.length ? [{ categoria: 'residuo_ia', explicacao: resH.map(h => '“' + h.termo + '”').join(' · '), quem: ['regra'] }] : [];
+        if (!engs.length) { r.conf = resP.length ? { estado: 'ok', hash: hashTxt(c.texto + '|' + c.exame + '|' + c.critico), pontos: resP, quem: 'regra', ms: 0 } : null; if (revAtual === r) renderRevisao(); return; }
         if (r.ctx && r.ctx.ctxAtend && !c.ctxAtend) c.ctxAtend = r.ctx.ctxAtend;
         const hash = hashTxt(c.texto + '|' + c.exame + '|' + c.critico), t0 = performance.now();
         const conf = r.conf = { estado: 'rodando', hash };
@@ -3792,20 +3946,22 @@ Responda SEMPRE chamando a ferramenta "correcao" uma única vez.`;
             .then(x => ({ e, x })).catch(err => ({ e, err: String(err && err.message || err).slice(0, 120) }))));
         if (revAtual !== r || r.conf !== conf) return; // laudo mexido de novo ou outra conferência no lugar
         const ok = res.filter(x => x.x);
-        if (!ok.length) { r.conf = { estado: 'erro', hash, erro: res.map(x => CK[x.e].nome + ': ' + x.err).join(' · ') }; renderRevisao(); return; }
+        if (!ok.length) { r.conf = resP.length ? { estado: 'ok', hash, pontos: resP, quem: 'regra', ms: performance.now() - t0 } : { estado: 'erro', hash, erro: res.map(x => CK[x.e].nome + ': ' + x.err).join(' · ') }; renderRevisao(); return; }
         const todos = achadosAtuais(r), fora = new Set();
         todos.forEach(a => { if (r.ignorados.has(chaveAchado(a)) || !achadoResolvido(r, a)) fora.add(a.categoria); }); // já pendente ou ignorada: não repete
         const porCat = new Map();
         ok.forEach(({ e, x }) => (x.achados || []).forEach(j => {
             const pr = j[CK[e].pk];
-            if ((pr != null && pr < JEV_LIM.sozinho) || fora.has(j.categoria)) return;
+            if ((pr != null && pr < JEV_LIM.sozinho) || fora.has(j.categoria) || (j.categoria === 'residuo_ia' && resP.length)) return;
             const o = porCat.get(j.categoria) || { categoria: j.categoria, explicacao: String(j.explicacao || '').replace(/\s*\((Jev|Luna) [\d.,]+\)\s*$/, ''), quem: [] };
             o.quem.push(CK[e].nome + (pr != null ? ' ' + fmt(pr, 2) : ''));
             porCat.set(j.categoria, o);
         }));
-        r.conf = { estado: 'ok', hash, pontos: [...porCat.values()], quem: ok.map(x => CK[x.e].nome).join(' + '), ms: performance.now() - t0 };
+        r.conf = { estado: 'ok', hash, pontos: resP.concat([...porCat.values()]), quem: ok.map(x => CK[x.e].nome).join(' + ') + (resP.length ? ' + regra' : ''), ms: performance.now() - t0 };
         renderRevisao();
     }
+    // v1.69 — frase de IA/rascunho que a correção proposta TRARIA para o laudo (só o que é novo em relação ao trecho original)
+    const resProposta = t => { const antes = new Set(residuoIA(String(t.original || '')).map(h => norm(h.termo))); return residuoIA(String(t.novo || '')).filter(h => !antes.has(norm(h.termo))).map(h => '“' + h.termo + '”').join(' · '); };
     const confPontos = r => (r.conf && r.conf.estado === 'ok' ? r.conf.pontos.length : 0);
     const confRodando = r => !!(r.conf && (r.conf.estado === 'espera' || r.conf.estado === 'rodando'));
     function htmlConferencia(r) {
@@ -3841,7 +3997,7 @@ Responda SEMPRE chamando a ferramenta "correcao" uma única vez.`;
         if (cr.erro) return `<div class="pr-co err">${hist}⚠ ${esc(cr.erro)}<div class="pr-ac"><button class="pr-b sec" data-desc>Descartar</button></div></div>`;
         const todasFeitas = (cr.trocas || []).length && (cr.trocas || []).every(t => t.feito);
         const resp = k && (cr.obs || !(cr.trocas || []).length) ? `<div class="pr-resp"><textarea class="pr-rt" data-k="${esc(k)}" rows="2" placeholder="Responder / complementar só este item (digite ou dite) — Ctrl+Enter envia"></textarea><button class="pr-b" data-resp>Responder</button></div>` : '';
-        return `<div class="pr-co">${hist}${(cr.trocas || []).map((t, j) => `<div class="pr-tq ${t.feito ? 'ok' : ''}" data-j="${j}"><div class="pr-antes">${esc(t.original)}</div><div class="pr-dep">→ ${esc(t.novo)}</div>${t.feito ? '<div class="pr-ok">✓ aplicado (Ctrl+Z desfaz)</div>' : t.falha ? `<div class="pr-ok err">⚠ ${esc(t.falha)}</div>` : ''}</div>`).join('')}
+        return `<div class="pr-co">${hist}${(cr.trocas || []).map((t, j) => `<div class="pr-tq ${t.feito ? 'ok' : ''}" data-j="${j}"><div class="pr-antes">${esc(t.original)}</div><div class="pr-dep">→ ${esc(t.novo)}</div>${!t.feito && resProposta(t) ? `<div class="pr-ok err">⚠ o texto proposto traz frase de IA/rascunho: ${esc(resProposta(t))}</div>` : ''}${t.feito ? '<div class="pr-ok">✓ aplicado (Ctrl+Z desfaz)</div>' : t.falha ? `<div class="pr-ok err">⚠ ${esc(t.falha)}</div>` : ''}</div>`).join('')}
 ${cr.obs ? `<div class="pr-obs">${cr.hist ? 'IA: ' : ''}${esc(cr.obs)}</div>` : ''}${resp}
 <div class="pr-ac">${(cr.trocas || []).some(t => !t.feito) ? `<button class="pr-b" data-apl>Aplicar${cr.trocas.length > 1 ? ' tudo' : ''}</button>` : ''}${k ? '<button class="pr-b sec" data-mini title="Recolhe este item numa linha; clique na linha para ver de novo">▁ Minimizar</button>' : ''}${todasFeitas ? '' : '<button class="pr-b sec" data-desc>Descartar</button>'}<span class="pr-niv">${NIVEL_NOME[cr.nivel]}${cr.ms ? ' · ' + fmt(cr.ms / 1000, 1) + ' s' : ''}</span></div></div>`;
     }
@@ -3881,6 +4037,13 @@ ${cr.obs ? `<div class="pr-obs">${cr.hist ? 'IA: ' : ''}${esc(cr.obs)}</div>` : 
     }
 
     // ---------- tela ----------
+    let revResAberta = false, revResMsg = ''; // v1.69: editor da lista de frases de IA (dentro do ⚙)
+    function htmlResLista() {
+        const l = resLista();
+        return `<div class="pr-resbox"><div><b>Frases suspeitas (uma por linha)</b> — além das que o Plus já conhece<textarea id="pr-res-x" rows="3" placeholder="ex.: conforme solicitado pelo usuário">${esc(l.extras.join('\n'))}</textarea></div>
+<div><b>Exceções (uma por linha)</b> — frases do seu modelo que não devem avisar<textarea id="pr-res-e" rows="3" placeholder="ex.: lesão de natureza não especificada">${esc(l.excecoes.join('\n'))}</textarea></div>
+<div class="pr-resb"><button class="pr-b" id="pr-res-ok">Salvar</button><small>${esc(revResMsg)}</small></div></div>`;
+    }
     let revOpcoesAbertas = false; // v1.48: ⚙ do rodapé do revisor (vale até recarregar a página)
     let revAtual = null; // { hash, ctx, regras, haiku, gemini, erroH, erroG, carregando, ignorados:Set, depois:fn }
     const hashTxt = s => { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return String(h); };
@@ -5814,7 +5977,7 @@ ${!r.carregando && r.ctx.texto.length >= 30 ? `<div class="pr-full" data-k="__op
 <div class="pr-ex">${esc(a.explicacao)}</div>${(a.outras || []).map(o => `<div class="pr-outra"><b>${esc(o.fonte.split('+').map(f => f === 'regra' ? 'Regra' : MOTORES[f] ? MOTORES[f].nome : f).join(' + '))}:</b> ${esc(o.explicacao)}</div>`).join('')}${a.fraco ? `<div class="pr-fraco">provável falso alarme — ${[a.juiz != null ? 'Jev ' + fmt(a.juiz, 2) : '', a.juizL != null ? 'Luna ' + fmt(a.juizL, 2) : ''].filter(Boolean).join(' · ')}</div>` : (a.juiz != null || a.juizL != null) && a.fontes.some(f => REV_LLMS.includes(f)) ? `<div class="pr-fraco">juízes: ${[a.juiz != null ? 'Jev ' + fmt(a.juiz, 2) : '', a.juizL != null ? 'Luna ' + fmt(a.juizL, 2) : ''].filter(Boolean).join(' · ')}</div>` : ''}
 ${a.trecho ? `<div class="pr-tr">“${esc(a.trecho)}”</div>` : ''}
 ${a.sugestao ? `<div class="pr-sg">→ ${esc(a.sugestao)}</div>` : ''}
-<div class="pr-ac">${a.trecho ? '<button class="pr-b sec" data-loc>Localizar</button>' : ''}${r.corr && r.corr[chaveAchado(a)] ? '' : `<button class="pr-b cor" data-cor title="Propõe a correção (antes → depois); nada muda sem Aplicar">✍ Corrigir <small>${NIVEL_NOME[nivelCorrecao(a)]}</small></button>`}${a.categoria === 'critico' ? '<button class="pr-b cor" data-com title="Gera a mensagem para o WhatsApp">📣 Comunicação</button>' : ''}<button class="pr-b sec" data-mini-it title="Recolhe este item numa linha">▁</button><button class="pr-b sec" data-ign>Ignorar</button></div>${htmlCorrecao(r.corr && r.corr[chaveAchado(a)], chaveAchado(a))}</div>`; }).join('')
+<div class="pr-ac">${a.trecho ? '<button class="pr-b sec" data-loc>Localizar</button>' : ''}${r.corr && r.corr[chaveAchado(a)] ? '' : `<button class="pr-b cor" data-cor title="Propõe a correção (antes → depois); nada muda sem Aplicar">✍ Corrigir <small>${a.categoria === 'residuo_ia' && a.fix ? 'Plus (retira a atribuição)' : NIVEL_NOME[nivelCorrecao(a)]}</small></button>`}${a.categoria === 'critico' ? '<button class="pr-b cor" data-com title="Gera a mensagem para o WhatsApp">📣 Comunicação</button>' : ''}<button class="pr-b sec" data-mini-it title="Recolhe este item numa linha">▁</button><button class="pr-b sec" data-ign>Ignorar</button></div>${htmlCorrecao(r.corr && r.corr[chaveAchado(a)], chaveAchado(a))}</div>`; }).join('')
             : `<div class="pr-vazio">${r.carregando ? 'Analisando…' : '✓ Nenhuma incompatibilidade encontrada.'}</div>`}</div>
 ${(r.triRecolhida || []).length ? `<div class="pr-tri"><button id="pr-tri-b" title="Perguntas que 2 modelos de triagem acenderam e que nenhuma IA de parecer confirmou. Não contam como pendência.">🔎 Triagem: ${r.triRecolhida.length} pergunta(s) acesa(s) sem confirmação do parecer ${r.triAberta ? '▴' : '▾'}</button>${r.triAberta ? r.triRecolhida.map(a => `<div class="pr-tri-l">${esc(a.explicacao)} ${a.fontes.map(f => fonteChip(f, a)).join('')}</div>`).join('') : ''}</div>` : ''}
 <div class="pr-rod"><label><input type="checkbox" id="pr-auto" ${rc.noLiberar ? 'checked' : ''}> Revisar ao clicar Liberar</label>
@@ -5822,7 +5985,8 @@ ${(r.triRecolhida || []).length ? `<div class="pr-tri"><button id="pr-tri-b" tit
 ${revOpcoesAbertas ? `<div class="pr-cfgbox"><label title="Revisa sozinho 3 s depois de colar/editar o laudo (laudo normal: só regras + Jev; com achado: IAs em segundo plano)"><input type="checkbox" id="pr-colar" ${rc.aoColar !== false ? 'checked' : ''}> Revisar ao colar</label>
 <label title="Quando 2 dos 3 modelos de triagem (Jev, Luna, Gemini Decision) acendem a mesma pergunta, o Gemini 4 Hydrogen (raciocínio médio) é chamado sozinho para dar o parecer: um achado por erro, com explicação. Laudo sem alarme não chama."><input type="checkbox" id="pr-parecer" ${rc.parecerAuto !== false ? 'checked' : ''}> Parecer do Argon se a triagem acender</label>
 <label title="Gemini 4 Hydrogen como revisor extra independente (API paga)"><input type="checkbox" id="pr-gemini" ${rc.gemini ? 'checked' : ''}> + Gemini</label>
-<label title="Grok 4.7 (xAI) como revisor extra independente — em teste"><input type="checkbox" id="pr-grok" ${rc.grok ? 'checked' : ''}> + Grok${grokSemChave ? ' <small>(sem chave)</small>' : ''}</label></div>` : ''}
+<label title="Grok 4.7 (xAI) como revisor extra independente — em teste"><input type="checkbox" id="pr-grok" ${rc.grok ? 'checked' : ''}> + Grok${grokSemChave ? ' <small>(sem chave)</small>' : ''}</label>
+<button class="pr-b sec" id="pr-res-ed" title="Frases que a IA redatora deixa no laudo: acrescentar frases suspeitas e ver as exceções (lista igual nos computadores com o login da Agenda)">✎ Frases de IA</button>${revResAberta ? htmlResLista() : ''}</div>` : ''}
 ${r.revisor === 'opus' ? '' : `<label title="Chama o Opus 5.5 sozinho em laudo extenso (> ${REV_EXTENSO} caracteres) ou quando as IAs discordam num item grave"><input type="checkbox" id="pr-opus-auto" ${rc.opusAuto ? 'checked' : ''}> Sênior automático</label>`}
 <span style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;"><button class="pr-b sec" id="pr-opus" ${r.ativos.includes('opus') ? 'disabled' : ''} title="Revisão sênior com Claude Opus 5.5 (mais lento e mais caro)">🎓 Sênior (Opus)</button><span class="pr-mst" title="Revisor MASTER (última instância) — só roda quando você clica; os achados entram na lista com o selo do modelo">👑 Master:${[['fable', 'Fable', 'Claude Fable 5.2 (esforço médio), acima do Opus — ≈ 2× o custo do Opus, ~10–30 s'], ['argon', 'Neon', 'Gemini 4 Neon (raciocínio médio) — segunda opinião de outra família de modelo, mais rápido e mais barato que o Carbon, ~5–20 s. Só sob pedido (substitui o Argon, descontinuado pelo Google em 15/12/2026)'], ['carbon', 'Carbon', 'Gemini 4 Carbon (raciocínio médio) — o mais forte e o mais caro do Google; use só em laudo complexo, ~5–20 s']].map(([m, n, t]) => `<button class="pr-b sec" id="pr-${m}" ${r.ativos.includes(m) && (r.res[m] || !r.err[m]) ? 'disabled' : ''} title="${t}">${n}</button>`).join('')}</span><button class="pr-b sec" id="pr-de-novo">🔄 Revisar novamente</button></span>
 <div class="pr-log">Vermelho = grave · borda dupla = mais de uma fonte · Jev = probabilidade de erro (0–1); “provável falso alarme” = só uma IA apontou e o Jev discorda. A IA pode errar: a decisão é sua.</div></div>`;
@@ -5845,6 +6009,15 @@ ${r.revisor === 'opus' ? '' : `<label title="Chama o Opus 5.5 sozinho em laudo e
         const opa = p.querySelector('#pr-parecer'); if (opa) opa.onchange = e => { cfg.rev = Object.assign(revCfg(), { parecerAuto: e.target.checked }); saveCfg(); renderRevisao(); };
         const triB = p.querySelector('#pr-tri-b'); if (triB) triB.onclick = () => { r.triAberta = !r.triAberta; renderRevisao(); };
         const og = p.querySelector('#pr-gemini'); if (og) og.onchange = e => { cfg.rev = Object.assign(revCfg(), { gemini: e.target.checked }); saveCfg(); if (e.target.checked && !r.ativos.includes('gemini')) rodarMotor(r, 'gemini'); renderRevisao(); };
+        const re0 = p.querySelector('#pr-res-ed'); if (re0) re0.onclick = () => { revResAberta = !revResAberta; revResMsg = ''; renderRevisao(); };
+        const re1 = p.querySelector('#pr-res-ok'); if (re1) re1.onclick = async () => {
+            const linhas = id => String((p.querySelector(id) || {}).value || '').split('\n');
+            revResMsg = 'salvando…';
+            const onde = await resSalvar({ extras: linhas('#pr-res-x'), excecoes: linhas('#pr-res-e') });
+            revResMsg = onde === 'nuvem' ? '✓ salvo (nuvem)' : onde === 'local' ? '✓ salvo só neste computador (sem login da Agenda)' : '⚠ salvo aqui; a nuvem não respondeu';
+            if (revAtual) { try { const c2 = contextoLaudo(); if (c2 && c2.exa === revAtual.exa) revAtual.regras = regrasLaudo(c2); } catch (e) { /* segue */ } }
+            renderRevisao();
+        };
         const oc = p.querySelector('#pr-colar'); if (oc) oc.onchange = e => { cfg.rev = Object.assign(revCfg(), { aoColar: e.target.checked }); saveCfg(); renderRevisao(); };
         const tf = p.querySelector('#pr-tri-full'); if (tf) tf.onclick = () => revisar(true, r.depois);
         const ok = p.querySelector('#pr-grok'); if (ok) ok.onchange = e => { cfg.rev = Object.assign(revCfg(), { grok: e.target.checked }); saveCfg(); if (e.target.checked && !r.ativos.includes('grok')) { grokSemChave = false; rodarMotor(r, 'grok'); } renderRevisao(); };
@@ -5863,6 +6036,7 @@ ${r.revisor === 'opus' ? '' : `<label title="Chama o Opus 5.5 sozinho em laudo e
             const txt = r.ignEdit === k ? motLimpo(r.motTxt) : '', mot = [base, txt].filter(Boolean).join(' — ');
             if (!mot) return;
             revNuvemReg([linhaAchado(r, st.a, 'motivo', mot)]);
+            if (base === RES_MOT_EXC && st.a.categoria === 'residuo_ia') resExcecaoAdd(st.a.trecho).catch(() => { /* fica só neste computador */ }); // v1.69
             st.mot = mot; if (r.ignEdit === k) { r.ignEdit = null; r.motTxt = ''; r.motFoco = false; }
             renderRevisao();
         };
@@ -7552,6 +7726,6 @@ ${BLOCKS.map(([k, n, d]) => `<label class="pp-tog"><input type="checkbox" data-b
         setInterval(checar, 6 * 3600000);
     })('PACS Plus', 'https://raw.githubusercontent.com/Gaspar-Radio/pacs-plus/main/pacs-plus.user.js');
 
-    if (window.__PP_TEST__) window.__PP_TEST__.api = { eaPintar, eaTesteSet: (linhas, dia) => { eaLinhas = linhas; eaDia = dia; eaOk = true; eaEm = Date.now(); }, eaHoje, alMotivo, alEstado, alAtualizar, alTick, alRotulo, alGuarda, alPintarNovos, alGet: () => ({ arr: alArr, em: alEm, sig: alSig, falhas: alFalhas, prox: alProx, mudouEm: alMudouEm, novos: [...alNovos], mot: alMot }), alSet: o => { if ('uso' in o) alUso = o.uso; if ('em' in o) alEm = o.em; if ('prox' in o) alProx = o.prox; if ('falhas' in o) alFalhas = o.falhas; if ('mudouEm' in o) alMudouEm = o.mudouEm; }, crAplicar, crGrupoDoExame, crLista, crLimpar, crTick, CR_PADRAO, CR_KEY, quemLiberou, selosLista, clsPainel, lpSecMarcas, lpPickLista, lpmDeLinha, lpAbrirForm, lpTelaHtml, refsDoExame, meuUsuCodigo, lpTesteSet: (r, k, t) => { if (r) lpRows = r; if (k) lpMarcas = k; if (t !== undefined) lpTela = t; }, tgEnviar, tgServidor, chegMsg, chegProcessar, chegPrimeiro, flClassificar, flCabecalho, flMenu, flLimpar, flPagina, ocultarLinhasLista, lpPainel, lpResumir, flGet: () => ({ ex: flEx, sit: flSit, stat: flStat, pac: flPac }), flSet: (e, t) => { flEx = new Set(e || []); flSit = new Set(t || []); }, revJev, triagemAcesa, revisar, hiAtualizar, hiPares, hiSerPedir, hlSerPedir, hlPintarSeries, hlAplicarFiltro, refsServico, MOT_CAT, serIconesLista, serBuscar, serPedirGrupo, hlAbrir, histAcoes, pintarHistAcoes, hlPintarContagens, ppBalaoNum, radiantPronto, regrasLaudo, juntarAchados, chegCiclo, chegEstado, chegHist, chegJanelas, proximaJanela, iniciais, usCurto, chegTestePaciente, urgCiclo, urgProcessar, urgTick, urgEstado, urgSalvar, urgBanner, urgMsg, aplicarPrazosLista, naEscalaData, tcEhMeu, urgLer, get cfg() { return cfg; }, saveCfg, loadCfg: () => recarregarCfg(),
+    if (window.__PP_TEST__) window.__PP_TEST__.api = { eaPintar, eaTesteSet: (linhas, dia) => { eaLinhas = linhas; eaDia = dia; eaOk = true; eaEm = Date.now(); }, eaHoje, alMotivo, alEstado, alAtualizar, alTick, alRotulo, alGuarda, alPintarNovos, alGet: () => ({ arr: alArr, em: alEm, sig: alSig, falhas: alFalhas, prox: alProx, mudouEm: alMudouEm, novos: [...alNovos], mot: alMot }), alSet: o => { if ('uso' in o) alUso = o.uso; if ('em' in o) alEm = o.em; if ('prox' in o) alProx = o.prox; if ('falhas' in o) alFalhas = o.falhas; if ('mudouEm' in o) alMudouEm = o.mudouEm; }, crAplicar, crGrupoDoExame, residuoIA, resLista, resSalvar, resExcecaoAdd, resNuvemBaixar, resVigiar, resProposta, RES_KEY, RES_MOT_EXC, conferenciaRapida, crLista, crLimpar, crTick, CR_PADRAO, CR_KEY, quemLiberou, selosLista, clsPainel, lpSecMarcas, lpPickLista, lpmDeLinha, lpAbrirForm, lpTelaHtml, refsDoExame, meuUsuCodigo, lpTesteSet: (r, k, t) => { if (r) lpRows = r; if (k) lpMarcas = k; if (t !== undefined) lpTela = t; }, tgEnviar, tgServidor, chegMsg, chegProcessar, chegPrimeiro, flClassificar, flCabecalho, flMenu, flLimpar, flPagina, ocultarLinhasLista, lpPainel, lpResumir, flGet: () => ({ ex: flEx, sit: flSit, stat: flStat, pac: flPac }), flSet: (e, t) => { flEx = new Set(e || []); flSit = new Set(t || []); }, revJev, triagemAcesa, revisar, hiAtualizar, hiPares, hiSerPedir, hlSerPedir, hlPintarSeries, hlAplicarFiltro, refsServico, MOT_CAT, serIconesLista, serBuscar, serPedirGrupo, hlAbrir, histAcoes, pintarHistAcoes, hlPintarContagens, ppBalaoNum, radiantPronto, regrasLaudo, juntarAchados, chegCiclo, chegEstado, chegHist, chegJanelas, proximaJanela, iniciais, usCurto, chegTestePaciente, urgCiclo, urgProcessar, urgTick, urgEstado, urgSalvar, urgBanner, urgMsg, aplicarPrazosLista, naEscalaData, tcEhMeu, urgLer, get cfg() { return cfg; }, saveCfg, loadCfg: () => recarregarCfg(),
         comBotoesLaudo, revCarbon, serLer, serVelho, serVis, serMem, revGemini, revArgon, rodarMaster, geminiNome, renderRevisao, hashTxt, revVigiar, conferenciaRapida, agendarConferencia, aplicarTrocas, achadoResolvido, conferirAplicadas, pendencias, achadosAtuais, chaveAchado, pedidoOpus, corrigirIA, enviarPedido, pedirCorrecao, revFable, cronometroLeve, slaFaixa, get revAtual() { return revAtual; }, set revAtual(v) { revAtual = v; } };
 })();
