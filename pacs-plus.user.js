@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PACS LADI - Plus (visual, pesquisa e calculadoras)
 // @namespace    http://tampermonkey.net/
-// @version      1.70.0
+// @version      1.71.0
 // @description  Substitui o Stylus, o “AM2 - Otimizar textos e colunas” e o “AM2 - Recolher painel de série única” por ajustes liga/desliga que localizam colunas e campos pelo NOME (não pela posição), + pesquisa rápida (Radiopaedia, e-Anatomy, Radiology Assistant…), links rápidos, calculadoras radiológicas, monitor de TC urgente e aviso de chegada do 1º paciente de US (ntfy).
 // @author       Dr. Gabriel Gaspar
 // @match        *://pacs.ladi.org.br/*
@@ -413,6 +413,9 @@ html body .v-dialog__content .row.pp-rodape.pp-rodape.pp-rodape > .v-btn.v-btn.p
 #pp-rev .pr-vazio { padding: 14px 4px; text-align: center; color: #94a3b8; }
 #pp-rev .pr-rod { border-top: 1px solid #1e293b; padding: 7px 10px 9px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; }
 #pp-rev .pr-rod label { display: flex; align-items: center; gap: 5px; color: #cbd5e1; font-size: 11.5px; }
+#pp-rev .pr-falta { margin: 8px 10px 0; font-size: 11.5px; color: #94a3b8; } #pp-rev .pr-falta.ab { padding: 7px 9px; border: 1px dashed #475569; border-radius: 6px; color: #cbd5e1; }
+#pp-rev .pr-falta-c { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; } #pp-rev .pr-falta .pr-b.on { background: #b45309; border-color: #f59e0b; color: #fff; }
+#pp-rev .pr-falta-t { width: 100%; background: #0f172a; color: #e2e8f0; border: 1px solid #334155; border-radius: 5px; font: inherit; padding: 4px 6px; } #pp-rev .pr-falta-a { display: flex; gap: 6px; margin-top: 6px; }
 #pp-rev .pr-log { flex-basis: 100%; color: #64748b; font-size: 10.5px; }
 #pp-rev .pr-err { margin: 4px 10px 0; color: #fca5a5; font-size: 11px; }
 #pp-rev .pr-info { margin: 4px 10px 0; color: #c4b5fd; font-size: 11px; }
@@ -3071,12 +3074,12 @@ html[data-pp-viewer] #pp-urg { bottom: 40px; }`;
                 const citado = r.alt.test(frase) || r.alt.test(imp);
                 const val = `${String(mm.m[1]).trim()} ${mm.m[2]}`;
                 if ((acima || abaixo) && !citado) {
-                    out.push({ cat: 'medidas', idx: m.index, msg: `${r.nome}: ${val} está ${acima ? 'acima' : 'abaixo'} da referência do serviço — ${r.ref} — e a alteração não aparece descrita nem na impressão.`, sug: 'Conferir a medida ou citar a alteração.' });
+                    out.push({ regra: 'ref:' + r.nome, cat: 'medidas', idx: m.index, msg: `${r.nome}: ${val} está ${acima ? 'acima' : 'abaixo'} da referência do serviço — ${r.ref} — e a alteração não aparece descrita nem na impressão.`, sug: 'Conferir a medida ou citar a alteração.' });
                     if (r.grupo) grupos.add(r.grupo);
                     break;
                 }
                 if (!acima && !abaixo && r.inv && (r.inv.test(frase) || r.inv.test(imp))) {
-                    out.push({ cat: 'corpo_conclusao', idx: m.index, msg: `${r.nome}: o laudo descreve alteração, mas a medida informada (${val}) está dentro da referência — ${r.ref}.`, sug: 'Conferir a medida ou o termo usado.' });
+                    out.push({ regra: 'ref:' + r.nome, cat: 'corpo_conclusao', idx: m.index, msg: `${r.nome}: o laudo descreve alteração, mas a medida informada (${val}) está dentro da referência — ${r.ref}.`, sug: 'Conferir a medida ou o termo usado.' });
                     if (r.grupo) grupos.add(r.grupo);
                     break;
                 }
@@ -3225,12 +3228,12 @@ html[data-pp-viewer] #pp-urg { bottom: 40px; }`;
 
     function regrasLaudo(c) {
         const t = c.texto, tn = norm(t), ex = norm(c.exame), out = [];
-        const add = (categoria, gravidade, idx, explicacao, sugestao) => { const it = { categoria, gravidade, trecho: idx >= 0 ? frase(t, idx) : '', explicacao, sugestao: sugestao || '', fontes: ['regra'] }; out.push(it); return it; };
+        const add = (categoria, gravidade, idx, explicacao, sugestao) => { const it = { categoria, gravidade, trecho: idx >= 0 ? frase(t, idx) : '', explicacao, sugestao: sugestao || '', fontes: ['regra'], regra: 'regra:' + categoria }; out.push(it); return it; }; // v1.71: regra = nome da regra que disparou (vai para o histórico)
         if (t.length < 30) { add('outro', 'atencao', -1, 'Laudo vazio ou muito curto.', ''); return out; }
         let m = t.match(/\b[Xx]{2,}\b|_{3,}|\[\s*\]|\(\s*\)|\?{2,}/);
         if (m) add('campo_vazio', 'grave', m.index, `Campo de matriz não preenchido (“${m[0]}”).`, 'Preencher ou remover.');
         // v1.69 — resíduo de IA (frases que a IA redatora deixa no laudo); "aparelho" traz a correção em 1 clique
-        residuoIA(t).forEach(h => { const it = add('residuo_ia', h.grav, h.idx, h.msg, h.sug); it.res = h.fam; if (h.fix) it.fix = h.fix; });
+        residuoIA(t).forEach(h => { const it = add('residuo_ia', h.grav, h.idx, h.msg, h.sug); it.res = h.fam; it.regra = 'residuo:' + h.fam; if (h.fix) it.fix = h.fix; });
         const fem = /\b(utero|uterin[oa]s?|ovari[oa]s?|endometri[oa]l?|miometri[oa]l?|tubas? uterinas?|colo uterino|anexos uterinos)\b/;
         const masc = /\b(prostat\w*|testicul\w*|testiculo\w*|epididim\w*|vesiculas? seminais|bolsa escrotal|escrot\w*)\b/;
         if (/^MASC/.test(c.sexo)) { const r = tn.match(fem); if (r) add('sexo_anatomia', 'grave', t.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').indexOf(r[0]), `Paciente do sexo masculino com estrutura feminina citada (“${r[0]}”).`, 'Conferir paciente/matriz.'); }
@@ -3281,6 +3284,7 @@ html[data-pp-viewer] #pp-urg { bottom: 40px; }`;
             if (vol < vmin || vol > vmax) {
                 const certo = fmt(prod * 0.523, 1), fator = prod > 0 ? fmt(vol / prod, 2) : '–';
                 const r = add('medidas', 'grave', v.index, `Volume ${v[5]} ${v[6]} não confere com ${v[1]} × ${v[2]} × ${v[3]} ${v[4]}: com 0,523 dá ${certo} cm³ (o valor escrito equivale a fator ${fator}).`, `Corrigir para ${certo} ${v[6]}.`);
+                r.regra = 'volume:elipsoide';
                 const bV = v[0].slice(v[0].lastIndexOf(v[5])); r.fix = { busca: bV, troca: certo + bV.slice(v[5].length) };
             }
         }
@@ -3350,14 +3354,14 @@ html[data-pp-viewer] #pp-urg { bottom: 40px; }`;
         if ((gr = /esteatose[^.\n]{0,60}?(?:grau\s*(?:ii|iii|2|3)\b|moderad|acentuad)|grau\s*(?:ii|iii|2|3)\b[^.\n]{0,40}?esteatose/.exec(tlx)) && !/atenua/.test(tlx))
             add('padrao', 'atencao', gr.index, 'Esteatose graduada como moderada/acentuada sem descrição de atenuação posterior do feixe.', 'Grau II/III exige atenuação e redução da visualização das estruturas profundas (padrão do serviço).');
         // ---- Referências do serviço (aprovadas 15/10/2026): confere só medida INFORMADA; nunca cobra medida ausente ----
-        refsServico(c, t, iImp >= 0 ? imp : '').forEach(x => add(x.cat, 'atencao', x.idx, x.msg, x.sug));
+        refsServico(c, t, iImp >= 0 ? imp : '').forEach(x => { add(x.cat, 'atencao', x.idx, x.msg, x.sug).regra = x.regra; });
         if (!c.critico) {
             for (const k of CRITICOS) {
                 let i = -1, de = 0;
                 // todas as ocorrências; só conta a não negada e (subdural) não crônica
                 while ((i = tl.indexOf(k, de)) >= 0 && (negado(tl, i) || (k === 'hematoma subdural' && /cronic/.test(tl.slice(i, i + 60))))) de = i + k.length;
                 if (i < 0) continue;
-                add('critico', 'atencao', i, `Termo de achado crítico (“${k}”) com “Resultado Crítico” desmarcado.`, 'Marcar Resultado Crítico se for o caso.'); break;
+                add('critico', 'atencao', i, `Termo de achado crítico (“${k}”) com “Resultado Crítico” desmarcado.`, 'Marcar Resultado Crítico se for o caso.').regra = 'critico:' + k; break; // k vem da lista fixa CRITICOS (não é texto do laudo)
             }
         }
         return out;
@@ -3832,18 +3836,41 @@ Responda SEMPRE chamando a ferramenta "correcao" uma única vez.`);
         sexo_anatomia: ['nome genérico', 'cadastro errado'],
         redacao_sentido: ['é meu estilo', 'texto está correto'],
         padrao: ['é meu estilo', 'não se aplica a este exame'],
-        critico: ['não é crítico', 'já comunicado'],
+        critico: ['não é crítico pelo protocolo', 'achado crônico ou já conhecido', 'compatível com a indicação', 'termo usado em outro sentido', 'já comunicado'],
         campo_vazio: ['não se aplica a este exame'],
         residuo_ia: [RES_MOT_EXC, 'texto está correto'],
         outro: ['laudo conjunto', 'nome genérico']
     };
     const MOT_GERAL = ['IA errou', 'irrelevante'];
+    // v1.71 — respostas prontas conforme a REGRA que disparou (além das da categoria) e nome da regra para o histórico
+    const MOT_REGRA = [
+        [/^ref:/, ['limítrofe, sem relevância', 'paciente fora da faixa da referência']],
+        [/^volume:/, ['é arredondamento', 'a conta do laudo está certa']],
+        [/^juiz:achado_omitido$|^ia:corpo_conclusao$/, ['achado incidental menor']],
+        [/^juiz:(?:tecnica_incoerente|regiao_errada)$|^(?:ia|regra):exame_texto$/, ['ficha ou cadastro desatualizado']],
+        [/^juiz:fleischner|^(?:ia|juiz):classificacao/, ['nódulo calcificado / residual']]
+    ];
+    const regraDe = a => String(a.regra || (a.q ? 'juiz:' + a.q : ((a.fontes || []).includes('regra') ? 'regra:' : 'ia:') + a.categoria)).slice(0, 80);
+    const motivosDe = a => { const rg = regraDe(a); const esp = MOT_REGRA.filter(([re]) => re.test(rg)).flatMap(([, m]) => m); return [...new Set(esp.concat(MOT_CAT[a.categoria] || MOT_CAT.outro))].slice(0, 6).concat(MOT_GERAL); };
+    // v1.71 — "A revisão deixou passar algo?": o médico registra o que NENHUMA camada apontou (1 clique no tipo + texto opcional).
+    // Vai para rev_achados com decisao = 'faltou'. Tipo "frase de IA" com texto → a frase entra na lista de frases suspeitas.
+    const FALTA_CATS = [['lateralidade', 'lado'], ['corpo_conclusao', 'corpo × conclusão'], ['medidas', 'medida / unidade'], ['classificacao', 'classificação'], ['exame_texto', 'exame × texto'],
+        ['redacao_sentido', 'redação / ditado'], ['residuo_ia', 'frase de IA'], ['padrao', 'padrão do serviço'], ['critico', 'achado crítico'], ['outro', 'outro']];
+    function htmlFalta(r) {
+        const f = r.falta || {};
+        if (r.carregando || !r.ctx || r.ctx.texto.length < 30) return '';
+        if (!f.aberta) return `<div class="pr-falta"><button class="pr-b sec" id="pr-falta-b" title="Registra uma falha da revisão: algo errado no laudo que nenhuma camada apontou. Serve para calibrar o revisor.">➕ A revisão deixou passar algo?</button>${f.msg ? ` <small>${esc(f.msg)}</small>` : ''}</div>`;
+        return `<div class="pr-falta ab"><div><b>O que a revisão deixou passar?</b> <small>escolha o tipo; o texto é opcional (sem nome de paciente)</small></div>
+<div class="pr-falta-c">${FALTA_CATS.map(([k, n]) => `<button class="pr-b sec${f.cat === k ? ' on' : ''}" data-falta="${k}">${esc(n)}</button>`).join('')}</div>
+<input class="pr-falta-t" type="text" maxlength="300" placeholder="${f.cat === 'residuo_ia' ? 'escreva a frase exata — o Plus passa a avisar dela daqui para frente · Enter grava' : 'o que passou? (opcional) · Enter grava'}" value="${esc(f.txt || '')}">
+<div class="pr-falta-a"><button class="pr-b" id="pr-falta-ok" ${f.cat ? '' : 'disabled'}>Gravar</button><button class="pr-b sec" id="pr-falta-x">Cancelar</button></div></div>`;
+    }
     function htmlIgnorado(r, a) {
         const k = chaveAchado(a), st = r.ignMot && r.ignMot[k], ed = r.ignEdit === k;
         const tit = `${CAT_NOME[a.categoria] || a.categoria} — ${a.explicacao}`;
         return `<div class="pr-ig" data-ig="${esc(k)}"><div class="pr-ig-t" title="${esc(tit)}">${esc(tit.slice(0, 110))}</div>` +
             (!st || st.pulado ? '' : st.mot ? `<div class="pr-ig-ok">✓ ${esc(st.mot)}</div>` :
-                `<div class="pr-ig-m">${(MOT_CAT[a.categoria] || MOT_CAT.outro).concat(MOT_GERAL).map(m => `<button class="pr-b sec" data-mot="${esc(m)}">${esc(m)}</button>`).join('')}<button class="pr-b sec" data-ig-ed title="Escrever com as suas palavras o que saiu errado">✎ escrever</button><button class="pr-x" data-ig-x title="Pular (fica sem motivo)">✕</button>${ed ? `<input class="pr-ig-txt" type="text" maxlength="300" placeholder="o que saiu errado? Enter grava · um clique num motivo grava os dois (sem nome de paciente)" value="${esc(r.motTxt || '')}">` : ''}</div>`) + '</div>';
+                `<div class="pr-ig-m">${motivosDe(a).map(m => `<button class="pr-b sec" data-mot="${esc(m)}">${esc(m)}</button>`).join('')}<button class="pr-b sec" data-ig-ed title="Escrever com as suas palavras o que saiu errado">✎ escrever</button><button class="pr-x" data-ig-x title="Pular (fica sem motivo)">✕</button>${ed ? `<input class="pr-ig-txt" type="text" maxlength="300" placeholder="o que saiu errado? Enter grava · um clique num motivo grava os dois (sem nome de paciente)" value="${esc(r.motTxt || '')}">` : ''}</div>`) + '</div>';
     }
     async function pedirCorrecao(r, a, completa, nivelPedido) {
         const k = completa ? '__opus__' : chaveAchado(a);
@@ -5982,6 +6009,7 @@ ${a.sugestao ? `<div class="pr-sg">→ ${esc(a.sugestao)}</div>` : ''}
 <div class="pr-ac">${a.trecho ? '<button class="pr-b sec" data-loc>Localizar</button>' : ''}${r.corr && r.corr[chaveAchado(a)] ? '' : `<button class="pr-b cor" data-cor title="Propõe a correção (antes → depois); nada muda sem Aplicar">✍ Corrigir <small>${a.categoria === 'residuo_ia' && a.fix ? 'Plus (retira a atribuição)' : NIVEL_NOME[nivelCorrecao(a)]}</small></button>`}${a.categoria === 'critico' ? '<button class="pr-b cor" data-com title="Gera a mensagem para o WhatsApp">📣 Comunicação</button>' : ''}<button class="pr-b sec" data-mini-it title="Recolhe este item numa linha">▁</button><button class="pr-b sec" data-ign>Ignorar</button></div>${htmlCorrecao(r.corr && r.corr[chaveAchado(a)], chaveAchado(a))}</div>`; }).join('')
             : `<div class="pr-vazio">${r.carregando ? 'Analisando…' : '✓ Nenhuma incompatibilidade encontrada.'}</div>`}</div>
 ${(r.triRecolhida || []).length ? `<div class="pr-tri"><button id="pr-tri-b" title="Perguntas que 2 modelos de triagem acenderam e que nenhuma IA de parecer confirmou. Não contam como pendência.">🔎 Triagem: ${r.triRecolhida.length} pergunta(s) acesa(s) sem confirmação do parecer ${r.triAberta ? '▴' : '▾'}</button>${r.triAberta ? r.triRecolhida.map(a => `<div class="pr-tri-l">${esc(a.explicacao)} ${a.fontes.map(f => fonteChip(f, a)).join('')}</div>`).join('') : ''}</div>` : ''}
+${htmlFalta(r)}
 <div class="pr-rod"><label><input type="checkbox" id="pr-auto" ${rc.noLiberar ? 'checked' : ''}> Revisar ao clicar Liberar</label>
 <button class="pr-b sec" id="pr-cfg" title="Opções pouco usadas: revisar ao colar, + Gemini, + Grok">⚙ Opções${[rc.aoColar !== false ? 'ao colar' : '', rc.gemini ? 'Gemini' : '', rc.grok ? 'Grok' : ''].filter(Boolean).length ? ' <small>· ' + [rc.aoColar !== false ? 'ao colar' : '', rc.gemini ? 'Gemini' : '', rc.grok ? 'Grok' : ''].filter(Boolean).join(', ') + '</small>' : ''} ${revOpcoesAbertas ? '▴' : '▾'}</button>
 ${revOpcoesAbertas ? `<div class="pr-cfgbox"><label title="Revisa sozinho 3 s depois de colar/editar o laudo (laudo normal: só regras + Jev; com achado: IAs em segundo plano)"><input type="checkbox" id="pr-colar" ${rc.aoColar !== false ? 'checked' : ''}> Revisar ao colar</label>
@@ -6042,6 +6070,31 @@ ${r.revisor === 'opus' ? '' : `<label title="Chama o Opus 5.5 sozinho em laudo e
             st.mot = mot; if (r.ignEdit === k) { r.ignEdit = null; r.motTxt = ''; r.motFoco = false; }
             renderRevisao();
         };
+        // v1.71 — falha da revisão (o que passou sem ninguém apontar)
+        const faltaGravar = () => {
+            const f = r.falta; if (!f || !f.cat) return;
+            const txt = motLimpo(f.txt);
+            revNuvemReg([{ modalidade: r.ctx.tipo, procedimento: String(r.ctx.exame || '').slice(0, 120), categoria: f.cat, gravidade: null, fontes: 'medico', explicacao: '', decisao: 'faltou', motivo: txt || null, regra: 'faltou:' + f.cat, com_contexto: !!r.ctx.ctxAtend }]);
+            let msg = '✓ registrado';
+            if (f.cat === 'residuo_ia' && txt.length >= 3) {
+                const l = resLista(); if (!l.extras.some(x => norm(x) === norm(txt))) l.extras.push(txt);
+                resSalvar(l).catch(() => { /* fica só neste computador */ });
+                try { const c2 = contextoLaudo(); if (c2 && c2.exa === r.exa) r.regras = regrasLaudo(c2); } catch (e) { /* segue */ }
+                msg = '✓ registrado — a frase entrou na sua lista e já passa a avisar';
+            }
+            r.falta = { aberta: false, msg }; renderRevisao();
+        };
+        const fb = p.querySelector('#pr-falta-b'); if (fb) fb.onclick = () => { r.falta = { aberta: true, cat: '', txt: '', foco: false }; renderRevisao(); };
+        p.querySelectorAll('[data-falta]').forEach(b => { b.onclick = () => { r.falta.cat = b.dataset.falta; r.falta.foco = true; renderRevisao(); }; });
+        const fok = p.querySelector('#pr-falta-ok'); if (fok) fok.onclick = faltaGravar;
+        const fx = p.querySelector('#pr-falta-x'); if (fx) fx.onclick = () => { r.falta = { aberta: false, msg: '' }; renderRevisao(); };
+        const ft = p.querySelector('.pr-falta-t');
+        if (ft) {
+            ft.oninput = () => { r.falta.txt = ft.value; };
+            ft.onfocus = () => { r.falta.foco = true; }; ft.onblur = () => { if (document.getElementById('pp-rev') && ft.isConnected && r.falta) r.falta.foco = false; };
+            ft.onkeydown = e => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); r.falta.txt = ft.value; faltaGravar(); } else if (e.key === 'Escape') { r.falta = { aberta: false, msg: '' }; renderRevisao(); } };
+            if (r.falta && r.falta.foco) { ft.focus(); try { ft.setSelectionRange(ft.value.length, ft.value.length); } catch (e) { /* ok */ } }
+        }
         p.querySelectorAll('.pr-ig').forEach(el => {
             const k = el.dataset.ig;
             el.querySelectorAll('[data-mot]').forEach(b => { b.onclick = () => motGravar(k, b.dataset.mot); });
@@ -6310,14 +6363,18 @@ ${r.revisor === 'opus' ? '' : `<label title="Chama o Opus 5.5 sozinho em laudo e
         return linhas.join('\n');
     }
     // ---------- v1.33: registro dos apontamentos na nuvem (para calibrar) — SEM nome, prontuário, atendimento, código do exame ou trecho do laudo ----------
+    let revSemRegra = false;
     function revNuvemReg(linhas) {
         const n = sessaoNuvemPlus(); if (!n || !linhas.length) return;
         const pc = (() => { try { return (cfg.urg && cfg.urg.nomePc) || ''; } catch (e) { return ''; } })();
         const body = linhas.map(l => Object.assign({ pc: String(pc).slice(0, 40), versao: (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '', regras_versao: REV_VERSAO }, l));
-        try { fetch(n.url + '/rest/v1/rev_achados', { method: 'POST', headers: { 'content-type': 'application/json', apikey: n.key, Authorization: 'Bearer ' + n.tok, Prefer: 'return=minimal' }, body: JSON.stringify(body) }).catch(() => {}); } catch (e) { /* ok */ }
+        // v1.71: coluna "regra" (migração v140). Se o banco recusar o campo (400), reenvia sem ele e segue assim até recarregar.
+        const corpo = () => JSON.stringify(revSemRegra ? body.map(l => { const o = Object.assign({}, l); delete o.regra; return o; }) : body);
+        const envia = () => fetch(n.url + '/rest/v1/rev_achados', { method: 'POST', headers: { 'content-type': 'application/json', apikey: n.key, Authorization: 'Bearer ' + n.tok, Prefer: 'return=minimal' }, body: corpo() });
+        try { envia().then(x => { if (x && x.status === 400 && !revSemRegra) { revSemRegra = true; return envia(); } }).catch(() => {}); } catch (e) { /* ok */ }
     }
     const linhaAchado = (r, a, decisao, motivo) => ({ modalidade: r.ctx.tipo, procedimento: String(r.ctx.exame || '').slice(0, 120), categoria: a.categoria, gravidade: a.gravidade,
-        fontes: (a.fontes || []).join('+'), explicacao: String(a.explicacao || '').replace(/["“«][^"”»]{0,300}["”»]/g, '«…»').replace(/\b[A-ZÀ-Ü]{3,}(?:\s+[A-ZÀ-Ü]{2,}){2,}\b/g, '«…»').slice(0, 400), decisao, motivo: motivo || null, jev: a.prob != null ? Math.round(a.prob * 100) / 100 : (a.juiz != null ? Math.round(a.juiz * 100) / 100 : null), luna: a.probL != null ? Math.round(a.probL * 100) / 100 : (a.juizL != null ? Math.round(a.juizL * 100) / 100 : null), com_contexto: !!r.ctx.ctxAtend });
+        fontes: (a.fontes || []).join('+'), explicacao: String(a.explicacao || '').replace(/["“«][^"”»]{0,300}["”»]/g, '«…»').replace(/\b[A-ZÀ-Ü]{3,}(?:\s+[A-ZÀ-Ü]{2,}){2,}\b/g, '«…»').slice(0, 400), decisao, motivo: motivo || null, regra: regraDe(a), jev: a.prob != null ? Math.round(a.prob * 100) / 100 : (a.juiz != null ? Math.round(a.juiz * 100) / 100 : null), luna: a.probL != null ? Math.round(a.probL * 100) / 100 : (a.juizL != null ? Math.round(a.juizL * 100) / 100 : null), com_contexto: !!r.ctx.ctxAtend });
     async function revisar(forcar, depois, opc = {}) {
         const c = contextoLaudo();
         if (!c) return null;
@@ -7728,6 +7785,6 @@ ${BLOCKS.map(([k, n, d]) => `<label class="pp-tog"><input type="checkbox" data-b
         setInterval(checar, 6 * 3600000);
     })('PACS Plus', 'https://raw.githubusercontent.com/Gaspar-Radio/pacs-plus/main/pacs-plus.user.js');
 
-    if (window.__PP_TEST__) window.__PP_TEST__.api = { eaPintar, eaTesteSet: (linhas, dia) => { eaLinhas = linhas; eaDia = dia; eaOk = true; eaEm = Date.now(); }, eaHoje, alMotivo, alEstado, alAtualizar, alTick, alRotulo, alGuarda, alPintarNovos, alGet: () => ({ arr: alArr, em: alEm, sig: alSig, falhas: alFalhas, prox: alProx, mudouEm: alMudouEm, novos: [...alNovos], mot: alMot }), alSet: o => { if ('uso' in o) alUso = o.uso; if ('em' in o) alEm = o.em; if ('prox' in o) alProx = o.prox; if ('falhas' in o) alFalhas = o.falhas; if ('mudouEm' in o) alMudouEm = o.mudouEm; }, crAplicar, crGrupoDoExame, revMensagem, revSistema, contextoAtendimento, JUIZ_SEM, REV_VERSAO, residuoIA, resLista, resSalvar, resExcecaoAdd, resNuvemBaixar, resVigiar, resProposta, RES_KEY, RES_MOT_EXC, conferenciaRapida, crLista, crLimpar, crTick, CR_PADRAO, CR_KEY, quemLiberou, selosLista, clsPainel, lpSecMarcas, lpPickLista, lpmDeLinha, lpAbrirForm, lpTelaHtml, refsDoExame, meuUsuCodigo, lpTesteSet: (r, k, t) => { if (r) lpRows = r; if (k) lpMarcas = k; if (t !== undefined) lpTela = t; }, tgEnviar, tgServidor, chegMsg, chegProcessar, chegPrimeiro, flClassificar, flCabecalho, flMenu, flLimpar, flPagina, ocultarLinhasLista, lpPainel, lpResumir, flGet: () => ({ ex: flEx, sit: flSit, stat: flStat, pac: flPac }), flSet: (e, t) => { flEx = new Set(e || []); flSit = new Set(t || []); }, revJev, triagemAcesa, revisar, hiAtualizar, hiPares, hiSerPedir, hlSerPedir, hlPintarSeries, hlAplicarFiltro, refsServico, MOT_CAT, serIconesLista, serBuscar, serPedirGrupo, hlAbrir, histAcoes, pintarHistAcoes, hlPintarContagens, ppBalaoNum, radiantPronto, regrasLaudo, juntarAchados, chegCiclo, chegEstado, chegHist, chegJanelas, proximaJanela, iniciais, usCurto, chegTestePaciente, urgCiclo, urgProcessar, urgTick, urgEstado, urgSalvar, urgBanner, urgMsg, aplicarPrazosLista, naEscalaData, tcEhMeu, urgLer, get cfg() { return cfg; }, saveCfg, loadCfg: () => recarregarCfg(),
+    if (window.__PP_TEST__) window.__PP_TEST__.api = { eaPintar, eaTesteSet: (linhas, dia) => { eaLinhas = linhas; eaDia = dia; eaOk = true; eaEm = Date.now(); }, eaHoje, alMotivo, alEstado, alAtualizar, alTick, alRotulo, alGuarda, alPintarNovos, alGet: () => ({ arr: alArr, em: alEm, sig: alSig, falhas: alFalhas, prox: alProx, mudouEm: alMudouEm, novos: [...alNovos], mot: alMot }), alSet: o => { if ('uso' in o) alUso = o.uso; if ('em' in o) alEm = o.em; if ('prox' in o) alProx = o.prox; if ('falhas' in o) alFalhas = o.falhas; if ('mudouEm' in o) alMudouEm = o.mudouEm; }, crAplicar, crGrupoDoExame, regraDe, motivosDe, htmlFalta, FALTA_CATS, revMensagem, revSistema, contextoAtendimento, JUIZ_SEM, REV_VERSAO, residuoIA, resLista, resSalvar, resExcecaoAdd, resNuvemBaixar, resVigiar, resProposta, RES_KEY, RES_MOT_EXC, conferenciaRapida, crLista, crLimpar, crTick, CR_PADRAO, CR_KEY, quemLiberou, selosLista, clsPainel, lpSecMarcas, lpPickLista, lpmDeLinha, lpAbrirForm, lpTelaHtml, refsDoExame, meuUsuCodigo, lpTesteSet: (r, k, t) => { if (r) lpRows = r; if (k) lpMarcas = k; if (t !== undefined) lpTela = t; }, tgEnviar, tgServidor, chegMsg, chegProcessar, chegPrimeiro, flClassificar, flCabecalho, flMenu, flLimpar, flPagina, ocultarLinhasLista, lpPainel, lpResumir, flGet: () => ({ ex: flEx, sit: flSit, stat: flStat, pac: flPac }), flSet: (e, t) => { flEx = new Set(e || []); flSit = new Set(t || []); }, revJev, triagemAcesa, revisar, hiAtualizar, hiPares, hiSerPedir, hlSerPedir, hlPintarSeries, hlAplicarFiltro, refsServico, MOT_CAT, serIconesLista, serBuscar, serPedirGrupo, hlAbrir, histAcoes, pintarHistAcoes, hlPintarContagens, ppBalaoNum, radiantPronto, regrasLaudo, juntarAchados, chegCiclo, chegEstado, chegHist, chegJanelas, proximaJanela, iniciais, usCurto, chegTestePaciente, urgCiclo, urgProcessar, urgTick, urgEstado, urgSalvar, urgBanner, urgMsg, aplicarPrazosLista, naEscalaData, tcEhMeu, urgLer, get cfg() { return cfg; }, saveCfg, loadCfg: () => recarregarCfg(),
         comBotoesLaudo, revCarbon, serLer, serVelho, serVis, serMem, revGemini, revArgon, rodarMaster, geminiNome, renderRevisao, hashTxt, revVigiar, conferenciaRapida, agendarConferencia, aplicarTrocas, achadoResolvido, conferirAplicadas, pendencias, achadosAtuais, chaveAchado, pedidoOpus, corrigirIA, enviarPedido, pedirCorrecao, revFable, cronometroLeve, slaFaixa, get revAtual() { return revAtual; }, set revAtual(v) { revAtual = v; } };
 })();
