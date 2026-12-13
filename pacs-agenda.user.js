@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PACS LADI - Agenda Operacional Master
 // @namespace    http://tampermonkey.net/
-// @version      9.11.0
+// @version      9.12.0
 // @description  Agenda integrada ao PACS (chegada pela hora da ficha, atendimento pela chegada das imagens, encaixe automático, contagem de pacientes/procedimentos), vagas da escala × agenda (com reconstrução do histórico da Prefeitura: planilha × PACS), painel financeiro pela produção, aba de saídas e anotações por paciente, sincronização Supabase blindada (fila offline, URL/chave saneadas, erros visíveis), LOGIN por e-mail/senha (Supabase Auth, sessão renovada sozinha), IA pela nuvem (chaves só no Supabase, com as chaves locais de reserva), TEMPO REAL entre os computadores (Realtime, com polling de reserva), envio forçado de todo o histórico local, Analytics de No-Show e espera pelas views da nuvem, No-Show por convênio e por horário, Dark Mode, Zoom, OCR de prints/PDF com Claude (Gemini reserva), importação automática da planilha da Prefeitura e Consulta de escalas/POPs.
 // @author       Dr. Gabriel Gaspar
 // @match        *://pacs.ladi.org.br/*
@@ -5059,7 +5059,7 @@
                 finTab(['Mês', 'US', 'TC', '2º código*'], Object.keys(pm).sort().map(m => [mesNomeAno(m), pm[m].US || '—', pm[m].CT || '—', pm[m].par || '—']))
                 + `<div style="font-size:10.5px; margin-top:6px;">Conferência do comentário: <b style="color:#059669;">${nBR(rvN('justificado'))} justificado(s)</b> · <b style="color:${semJ ? '#dc2626' : 'inherit'};">${nBR(rvN('sem_justificativa'))} comentário sem justificativa · ${nBR(rvN('sem_comentario'))} sem comentário</b>${ult ? ` · última conferência ${new Date(ult).toLocaleString('pt-BR')}` : ' · ainda não conferido'}</div>`
                 + `<div style="margin-top:6px; display:flex; gap:8px; align-items:center; flex-wrap:wrap;"><button id="btnFinAbertos" style="background:#334155; color:#fff; border:none; border-radius:5px; padding:4px 10px; font-weight:700; font-size:10.5px; cursor:pointer;">🔎 Listar e conferir comentários (Opus)</button><span style="font-size:10px; color:#94a3b8;">lê o PACS ao vivo; no banco fica só nº do exame, situação e motivo curto (sem nome) · roda sozinho 1×/semana</span></div><div id="finAbertosLista" style="margin-top:6px;"></div>`,
-                'ABERTO a partir do dia seguinte ao exame não é laudo a fazer (lançamento errado, paciente chamado que não respondeu, 2º código de laudo conjunto…) — o motivo fica no comentário do exame no PACS. Sem comentário que explique = conferir: pode ser laudo esquecido. *2º código: outro exame do mesmo paciente liberado no dia.'
+                'ABERTO a partir do dia seguinte ao exame não é laudo a fazer (lançamento errado, paciente chamado que não respondeu, 2º código de laudo conjunto…) — o motivo fica no comentário do exame no PACS. Sem comentário que explique = conferir: pode ser laudo esquecido. Exame relançado com outro número (ou já feito e liberado dias antes) conta como justificado sozinho, pelo histórico do paciente. *2º código: outro exame do mesmo paciente liberado no dia.'
                 + (bx ? ` Até out/2026: ${nBR(bx)} em ABERTO dados como baixa (competência conferida, sem pendência).` : ''));
         } else if (bx) cAb = `<div style="font-size:10px; color:#94a3b8; margin-bottom:8px;">🗂 Nenhum exame em ABERTO a conferir no período. Até out/2026: ${nBR(bx)} em ABERTO dados como baixa (sem pendência).</div>`;
         corpo.innerHTML = aviso + tiles + grafico
@@ -5098,19 +5098,54 @@
             rows.forEach(x => {
                 const s = prodSituacao(x, mod, me, mes); if (!s || !s.antigo || s.baixa) return;
                 const dia = String(x.exa_data).slice(0, 10); if (dia < ini || dia > fim) return;
-                linhas.push({ dia, cod: x.exa_codigo, mod, exame: cleanExamDesc(x.tipoexame && x.tipoexame.tpe_descricao) || '—', conv: normConvenio(x.convenio && x.convenio.conv_descricao), par: libPD.has(prodChavePacDia(x)) });
+                linhas.push({ dia, cod: x.exa_codigo, mod, exame: cleanExamDesc(x.tipoexame && x.tipoexame.tpe_descricao) || '—', conv: normConvenio(x.convenio && x.convenio.conv_descricao), par: libPD.has(prodChavePacDia(x)),
+                    pac: x.pac_codigo || (x.paciente && x.paciente.pac_codigo) || null, img: !!x.exa_idnexecutadopacs, bruto: (x.tipoexame && x.tipoexame.tpe_descricao) || '' });
             });
         }
         return linhas.sort((a, b) => (a.dia < b.dia ? -1 : a.dia > b.dia ? 1 : a.mod < b.mod ? -1 : 1));
     }
+    // v9.12.0 — o MESMO exame do mesmo paciente em outro lançamento (até 30 dias antes ou depois): relançado com outro número,
+    // ou já feito e liberado dias antes. O cruzamento antigo ("par") só olhava o mesmo dia. Só nº do exame e data saem daqui.
+    function abertoBase(desc) {
+        return String(desc == null ? '' : desc).normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase()
+            .replace(/\b(SEM E COM|COM E SEM|SEM|COM)\s+CONTRASTE\b/g, ' ').replace(/[^A-Z0-9]+/g, ' ').trim();
+    }
+    function abertoCorrelacao(l, exames) {
+        const base = abertoBase(l.bruto), d0 = Date.parse(l.dia + 'T12:00:00');
+        if (!base || isNaN(d0)) return null;
+        let m = null;
+        (exames || []).forEach(x => {
+            if (!x || Number(x.exa_codigo) === Number(l.cod)) return;
+            const sit = String(x.exa_situacao || '').toUpperCase(); if (!sit || sit === 'ABERTO') return;
+            const dia = String(x.exa_data || '').slice(0, 10), dif = Math.round((Date.parse(dia + 'T12:00:00') - d0) / 864e5);
+            if (isNaN(dif) || Math.abs(dif) > 30) return;
+            if (abertoBase(x.tipoexame && x.tipoexame.tpe_descricao) !== base) return;
+            const lib = sit === 'LIBERADO';
+            if (dif < 0 && !lib) return; // lançamento anterior ainda sem laudo não explica nada
+            if (!m || Math.abs(dif) < Math.abs(m.dif) || (Math.abs(dif) === Math.abs(m.dif) && lib && !m.lib)) m = { cod: Number(x.exa_codigo), dia, dif, lib };
+        });
+        if (!m) return null;
+        const quando = `${m.dia.slice(8, 10)}/${m.dia.slice(5, 7)}`, est = m.lib ? 'liberado' : 'em revisão';
+        m.tipo = m.dif > 0 ? 'relancado' : m.dif < 0 ? 'feito' : 'mesmo_dia';
+        m.texto = m.dif > 0 ? `relançado em ${quando} (#${m.cod}, ${est})` : m.dif < 0 ? `já feito em ${quando} (#${m.cod}, liberado)` : `mesmo exame no dia (#${m.cod}, ${est})`;
+        // forte = explica sozinho o ABERTO. Mesmo dia nunca (pode ser o outro lado / 2º laudo esquecido);
+        // com imagem no exame aberto, só relançamento em até 7 dias (dois exames de verdade no mês continuam pendência).
+        m.forte = m.dif !== 0 && (!l.img || (m.dif > 0 && m.dif <= 7));
+        return m;
+    }
     async function abertosConferir(linhas) {
-        const tok = pacsToken();
+        const tok = pacsToken(), hist = new Map();
         for (const l of linhas) {
             try {
                 const r = await fetch(`${location.origin}/backend/api/exame/${l.cod}/comentario`, { headers: { 'x-access-token': tok } });
                 const j = r.ok ? await r.json() : { rows: [] };
                 l.coments = (j.rows || []).map(c => String(c.acao_comentario || '').replace(/\s+/g, ' ').trim()).filter(Boolean);
             } catch (e) { l.coments = []; }
+            l.rel = null;
+            if (l.pac) try {
+                if (!hist.has(l.pac)) { const r = await fetch(`${location.origin}/backend/api/paciente/${l.pac}`, { headers: { 'x-access-token': tok } }); hist.set(l.pac, r.ok ? ((await r.json()).exames || []) : []); }
+                l.rel = abertoCorrelacao(l, hist.get(l.pac));
+            } catch (e) { /* sem histórico: segue só pelo comentário */ }
         }
         const comTexto = linhas.filter(l => l.coments.length);
         const res = new Map();
@@ -5130,12 +5165,30 @@
             const x = res.get(Number(l.cod));
             l.situacao = !l.coments.length ? 'sem_comentario' : x && x.justificado ? 'justificado' : 'sem_justificativa';
             l.motivo = !l.coments.length ? null : String((x && x.motivo) || (x ? '' : 'não classificado pela IA')).slice(0, 80) || null;
+            // v9.12.0 — relançado / já feito em outro lançamento: deixa de ser pendência, mesmo sem comentário
+            if (l.rel && l.situacao !== 'justificado') {
+                if (l.rel.forte) { l.situacao = 'justificado'; l.motivo = l.rel.texto.slice(0, 80); }
+                else if (!l.motivo) l.motivo = ('conferir: ' + l.rel.texto).slice(0, 80);
+            }
         });
         if (linhas.length && getSupabaseConfig()) await requestSupabase('aberto_revisao?on_conflict=exa_codigo', 'POST',
             linhas.map(l => ({ exa_codigo: Number(l.cod), dia: l.dia, modalidade: l.mod, situacao: l.situacao, motivo: l.motivo, n_comentarios: l.coments.length, revisado_em: agora, por: pc })),
             { Prefer: 'resolution=merge-duplicates,return=minimal' });
         try { localStorage.setItem('agenda_abertos_conferido_em', agora); } catch (e) { /* ok */ }
         return linhas;
+    }
+    // v9.12.0 — tira da nuvem o que não está mais em ABERTO (liberado, excluído ou mudou de situação): antes ficava contando como pendência.
+    // Só é chamada depois de uma leitura completa do PACS para o mesmo período e modalidades (a leitura falha com erro, nunca devolve vazio por engano).
+    function abertosLimparUrl(ini, fim, mods, linhas) {
+        const cods = linhas.map(l => Number(l.cod)).filter(n => Number.isFinite(n));
+        return `aberto_revisao?dia=gte.${ini}&dia=lte.${fim}&modalidade=in.(${mods.join(',')})` + (cods.length ? `&exa_codigo=not.in.(${cods.join(',')})` : '');
+    }
+    async function abertosLimpar(ini, fim, mods, linhas) {
+        if (!getSupabaseConfig() || !mods.length || !ini || !fim || ini > fim) return;
+        const [ya, ma] = ini.split('-').map(Number), [yb, mb] = fim.split('-').map(Number);
+        if ((yb - ya) * 12 + (mb - ma) > 11) return; // a coleta lê no máximo 13 meses: período maior não limpa nada
+        try { await requestSupabase(abertosLimparUrl(ini, fim, mods, linhas), 'DELETE', null, { Prefer: 'return=minimal' }); }
+        catch (e) { console.warn('[Agenda] limpeza dos abertos resolvidos', e); }
     }
     async function finAbertosListar() {
         const box = document.getElementById('finAbertosLista'); if (!box || !finUltimo) return;
@@ -5144,13 +5197,15 @@
         let linhas;
         try {
             box.innerHTML = '<div style="color:#64748b;">⏳ consultando o PACS…</div>';
-            linhas = await abertosColetar(per.ini, per.fim, finMod === 'todos' ? ['US', 'CT'] : [finMod]);
-            box.innerHTML = `<div style="color:#64748b;">⏳ lendo os comentários de ${linhas.length} exame(s) e conferindo com a IA…</div>`;
+            const mods = finMod === 'todos' ? ['US', 'CT'] : [finMod];
+            linhas = await abertosColetar(per.ini, per.fim, mods);
+            box.innerHTML = `<div style="color:#64748b;">⏳ lendo os comentários e o histórico de ${linhas.length} exame(s) e conferindo com a IA…</div>`;
             linhas = await abertosConferir(linhas);
+            await abertosLimpar(per.ini < ABERTO_DESDE ? ABERTO_DESDE : per.ini, per.fim, mods, linhas);
         } catch (e) { box.innerHTML = `<div style="color:#dc2626;">${escapeHtml(e.message || String(e))}</div>`; return; }
         const rot = { justificado: '<span style="color:#059669;">✓ justificado</span>', sem_justificativa: '<b style="color:#dc2626;">⚠ comentário não justifica</b>', sem_comentario: '<b style="color:#dc2626;">⚠ sem comentário</b>' };
         const ruins = linhas.filter(l => l.situacao !== 'justificado').length;
-        box.innerHTML = linhas.length ? `<div style="font-size:10.5px; margin-bottom:4px;"><b>${linhas.length}</b> exame(s) em ABERTO · <b style="color:${ruins ? '#dc2626' : '#059669'};">${ruins} a conferir</b> (sem comentário ou comentário que não explica — pode ser laudo esquecido).</div><div style="max-height:320px; overflow:auto;">`
+        box.innerHTML = linhas.length ? `<div style="font-size:10.5px; margin-bottom:4px;"><b>${linhas.length}</b> exame(s) em ABERTO · <b style="color:${ruins ? '#dc2626' : '#059669'};">${ruins} a conferir</b> (sem comentário ou comentário que não explica, e sem relançamento do mesmo exame — pode ser laudo esquecido).</div><div style="max-height:320px; overflow:auto;">`
             + finTab(['Data', 'Nº do exame', 'Mod.', 'Exame', 'Convênio', 'Conferência', 'Motivo'], linhas.map(l => [fmtBR(l.dia), `#${l.cod}`, l.mod === 'CT' ? 'TC' : 'US', escapeHtml(l.exame), escapeHtml(l.conv), rot[l.situacao], escapeHtml(l.motivo || (l.par ? '2º código? (outro exame liberado no dia)' : '—'))]))
             + '</div>' : '<div style="color:#059669;">Nenhum exame em ABERTO no período ✓</div>';
     }
@@ -5163,8 +5218,9 @@
             const rv = await requestSupabase('aberto_revisao?select=revisado_em&order=revisado_em.desc&limit=1', 'GET').catch(() => null);
             if (Array.isArray(rv) && rv[0] && Date.now() - new Date(rv[0].revisado_em) < 7 * 864e5) { localStorage.setItem('agenda_abertos_conferido_em', rv[0].revisado_em); return; }
             const h = new Date(), ini = isoDe(new Date(h.getFullYear(), h.getMonth() - 1, 1)), fim = isoDe(new Date(h.getTime() - 864e5));
-            const linhas = await abertosColetar(ini < ABERTO_DESDE ? ABERTO_DESDE : ini, fim, ['US', 'CT']);
+            const ini2 = ini < ABERTO_DESDE ? ABERTO_DESDE : ini, linhas = await abertosColetar(ini2, fim, ['US', 'CT']);
             if (linhas.length) await abertosConferir(linhas); else localStorage.setItem('agenda_abertos_conferido_em', new Date().toISOString());
+            await abertosLimpar(ini2, fim, ['US', 'CT'], linhas);
         } catch (e) { console.warn('[Agenda] conferência semanal dos abertos', e); }
     }
     setInterval(abertosAutoSemanal, 6 * 3600000);
