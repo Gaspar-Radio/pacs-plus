@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PACS LADI - Plus (visual, pesquisa e calculadoras)
 // @namespace    http://tampermonkey.net/
-// @version      1.71.0
+// @version      1.72.0
 // @description  Substitui o Stylus, o “AM2 - Otimizar textos e colunas” e o “AM2 - Recolher painel de série única” por ajustes liga/desliga que localizam colunas e campos pelo NOME (não pela posição), + pesquisa rápida (Radiopaedia, e-Anatomy, Radiology Assistant…), links rápidos, calculadoras radiológicas, monitor de TC urgente e aviso de chegada do 1º paciente de US (ntfy).
 // @author       Dr. Gabriel Gaspar
 // @match        *://pacs.ladi.org.br/*
@@ -41,6 +41,7 @@
         ['comentarioRapido', 'Comentários: frases prontas e limitações técnicas', 'No diálogo “Ações / Comentários” do exame aparece uma faixa com as limitações técnicas (US, Doppler, TC) e as frases prontas. O clique só escreve no campo de texto; quem grava é o botão de enviar do PACS, e nada vai para o laudo. ✎ edita a lista (vale nos outros computadores com o login da Agenda)'],
         ['filtroLista', 'Lista: filtro por exame e por situação', 'Botão de filtro no título das colunas Exame e Situação: mostra só os tipos de exame (ou situações) escolhidos, entre os que estão na lista. O paciente aparece sempre inteiro e urgente nunca é escondido. Não muda o filtro do PACS nem a ordem'],
         ['situacaoRapida', 'Lista: trocar situação no clique', 'Clique na Situação (Aberto / Digitado / Revisar) da lista principal para trocar entre elas sem abrir o laudo. Liberado não muda'],
+        ['laudoConjunto', 'Lista: 🔗 laudo conjunto (aviso NÃO IMPRIMIR)', 'Um laudo para vários códigos do mesmo paciente no mesmo dia: libere o laudo em um exame, marque as caixinhas dos exames do conjunto e clique em “🔗 Laudo conjunto”. Os outros códigos recebem uma folha “NÃO IMPRIMIR” (anexo) e ficam liberados. Só grava depois de você confirmar'],
         ['contarSeries', 'Lista: 🖼 nº de séries nas TCs de laudo conjunto', 'TC do mesmo paciente no mesmo dia (ex.: abdome superior + inferior), em qualquer situação (inclusive liberada): pare o mouse na linha e o 👁 de cada código mostra quantas séries de imagem recebeu — cinza = só o scout, verde = o que tem o volume. Nos históricos (janela 🕘 e dentro do laudo) vale para qualquer exame com imagem. Só consulta quando você para o mouse (o PACS registra no log do exame como acesso às imagens)'],
         ['listaAuto', 'Lista: atualização automática', 'A lista de exames se atualiza sozinha (a cada 1 min; dá para mudar) quando você não está mexendo: nunca com janela ou menu aberto, exame selecionado, filtro ainda não pesquisado ou nos 15 s depois do último movimento. Na barra do topo, ⟳ mostra há quanto tempo a lista foi carregada; clique para atualizar agora, pausar ou mudar o intervalo. Exame que entrou fica com uma barra verde por 1 minuto'],
         ['listaLeve', 'Lista leve (desempenho)', 'Evita travamento na lista: o prazo só é regravado quando o minuto ou a cor mudam (em vez de a cada segundo), a página volta a 50 exames ao sair do Plantão e o contador do 🕘 só roda em listas de até 100 linhas. O que aparece na coluna Prazo não muda'],
@@ -7034,6 +7035,279 @@ ${r.revisor === 'opus' ? '' : `<label title="Chama o Opus 5.5 sozinho em laudo e
         revisar(false, () => { revLiberando = true; try { b.click(); } finally { revLiberando = false; } });
     }, true);
     window.addEventListener('keydown', e => { if (e.key === 'Escape' && document.getElementById('pp-rev')) { fecharRevisao(); } }, true);
+
+    // =====================================================================
+    // 3J. 🔗 LAUDO CONJUNTO — aviso "NÃO IMPRIMIR" nos outros códigos (v1.72, pedido do usuário 13/12/2026)
+    // =====================================================================
+    // Um laudo só para 2+ códigos do mesmo paciente no mesmo dia (abdome superior + inferior, crânio + seios da face…).
+    // Fluxo: libera o laudo normalmente em UM exame → marca as caixinhas dos exames do conjunto na lista → botão
+    // "🔗 Laudo conjunto" → confere e confirma. Nos OUTROS códigos o Plus lança um aviso de 1 página (PDF gerado aqui,
+    // sem biblioteca) pelo mesmo caminho do "Laudar com Anexo" nativo: POST /backend/api/laudo com lau_tipolaudo ANEXO
+    // e lau_situacao LIBERADO. O servidor assina o PDF sozinho (linha de rodapé ICP-Brasil).
+    // Travas: mesmo paciente, mesmo dia, exatamente 1 exame com laudo de TEXTO liberado por você (o principal), os demais em
+    // ABERTO e sem texto. Nada é gravado sem o clique em Confirmar. Sem logos nem dados do hospital/médico no aviso.
+    const LC_W = {
+        n: [278,278,355,556,556,889,667,191,333,333,389,584,278,333,278,278,556,556,556,556,556,556,556,556,556,556,278,278,584,584,584,556,1015,667,667,722,722,667,611,778,722,278,500,667,556,833,722,778,667,778,722,667,611,722,667,944,667,667,611,278,278,278,469,556,333,556,556,500,556,556,278,556,556,222,222,500,222,833,556,556,556,556,333,500,278,556,500,722,500,500,500,334,260,334,584,350,556,350,222,556,333,1000,556,556,333,1000,667,333,1000,350,611,350,350,222,222,333,333,350,556,1000,333,1000,500,333,944,350,500,667,278,333,556,556,556,556,260,556,333,737,370,556,584,333,737,333,400,584,333,333,333,556,537,278,333,333,365,556,834,834,834,611,667,667,667,667,667,667,1000,722,667,667,667,667,278,278,278,278,722,722,778,778,778,778,778,584,778,722,722,722,722,667,667,611,556,556,556,556,556,556,889,500,556,556,556,556,278,278,278,278,556,556,556,556,556,556,556,584,611,556,556,556,556,500,556,500],
+        b: [278,333,474,556,556,889,722,238,333,333,389,584,278,333,278,278,556,556,556,556,556,556,556,556,556,556,333,333,584,584,584,611,975,722,722,722,722,667,611,778,722,278,556,722,611,833,722,778,667,778,722,667,611,722,667,944,667,667,611,333,278,333,584,556,333,556,611,556,611,556,333,611,611,278,278,556,278,889,611,611,611,611,389,556,333,611,556,778,556,556,500,389,280,389,584,350,556,350,278,556,500,1000,556,556,333,1000,667,333,1000,350,611,350,350,278,278,500,500,350,556,1000,333,1000,556,333,944,350,500,667,278,333,556,556,556,556,280,556,333,737,370,556,584,333,737,333,400,584,333,333,333,611,556,278,333,333,365,556,834,834,834,611,722,722,722,722,722,722,1000,722,667,667,667,667,278,278,278,278,722,722,778,778,778,778,778,584,778,722,722,722,722,667,667,611,556,556,556,556,556,556,889,556,556,556,556,556,278,278,278,278,611,611,611,611,611,611,611,584,611,611,611,611,611,556,611,556]
+    };
+    // texto → códigos WinAnsi (o que a Helvetica padrão do PDF entende); fora da tabela vira "?"
+    function lcCodigos(s) {
+        const out = [];
+        for (const ch of String(s == null ? '' : s).normalize('NFC')) {
+            const c = ch.codePointAt(0);
+            if (c === 0x2014) out.push(0x97); else if (c === 0x2013) out.push(0x96);
+            else if (c === 0x201C) out.push(0x93); else if (c === 0x201D) out.push(0x94);
+            else if (c >= 32 && c <= 126) out.push(c); else if (c >= 160 && c <= 255) out.push(c);
+            else if (c === 9 || c === 10 || c === 13) out.push(32); else out.push(63);
+        }
+        return out;
+    }
+    function lcLarg(s, bold, size) { const w = bold ? LC_W.b : LC_W.n; let t = 0; lcCodigos(s).forEach(c => { t += w[c - 32] || 556; }); return t * size / 1000; }
+    function lcPdfStr(s) {
+        return '(' + lcCodigos(s).map(c => (c === 40 || c === 41 || c === 92) ? '\\' + String.fromCharCode(c) : (c > 126 ? '\\' + c.toString(8).padStart(3, '0') : String.fromCharCode(c))).join('') + ')';
+    }
+    function lcQuebrar(s, bold, size, maxW) {
+        const linhas = []; let atual = '';
+        String(s || '').replace(/\s+/g, ' ').trim().split(' ').forEach(p => {
+            const t = atual ? atual + ' ' + p : p;
+            if (atual && lcLarg(t, bold, size) > maxW) { linhas.push(atual); atual = p; } else atual = t;
+        });
+        if (atual) linhas.push(atual);
+        return linhas.length ? linhas : [''];
+    }
+    function lcCortar(s, bold, size, maxW) { s = String(s || ''); if (lcLarg(s, bold, size) <= maxW) return s; while (s.length > 1 && lcLarg(s + '...', bold, size) > maxW) s = s.slice(0, -1); return s.trim() + '...'; }
+    // d = { paciente, data (DD/MM/AAAA), principal, alvo, motivo } → texto do PDF (só ASCII: acentos vão como \ooo)
+    function lcPdfAviso(d) {
+        const W = 595.28, H = 841.89, M = 34, mm = 2.83465, LW = W - 2 * M;
+        const VERM = [.725, .11, .11], TINTA = [.06, .09, .16], CINZA = [.28, .33, .41], AZUL = [.22, .36, .55], VERDE = [.02, .47, .34], BRANCO = [1, 1, 1];
+        const n = v => String(Math.round(v * 100) / 100);
+        const cor = (c, traco) => c.map(n).join(' ') + (traco ? ' RG' : ' rg');
+        const ops = [];
+        const txt = (x, y, s, bold, size, c) => ops.push(`BT ${cor(c)} /${bold ? 'F2' : 'F1'} ${n(size)} Tf ${n(x)} ${n(y)} Td ${lcPdfStr(s)} Tj ET`);
+        const centro = (y, s, bold, size, c) => txt((W - lcLarg(s, bold, size)) / 2, y, s, bold, size, c);
+        const caixa = (x, y, w, h, c, lw) => ops.push(`${cor(c, 1)} ${n(lw)} w ${n(x)} ${n(y)} ${n(w)} ${n(h)} re S`);
+        const linhas = (x, y, arr, bold, size, c, lead) => { arr.forEach((l, i) => txt(x, y - i * lead, l, bold, size, c)); return y - arr.length * lead; };
+        // topo
+        const ht = 46 * mm; let y = H - M;
+        ops.push(`${cor(VERM)} ${n(M)} ${n(y - ht)} ${n(LW)} ${n(ht)} re f`);
+        centro(y - 27 * mm, 'NÃO IMPRIMIR', true, 66, BRANCO);
+        centro(y - 39 * mm, 'ESTE DOCUMENTO NÃO É O LAUDO — NÃO ENTREGAR AO PACIENTE', true, 15, BRANCO);
+        y -= ht;
+        // duas marcas d'água oblíquas, de ponta a ponta, só abaixo da faixa
+        const a = 33 * Math.PI / 180, co = Math.cos(a), si = Math.sin(a), lm = lcLarg('NÃO IMPRIMIR', true, 84);
+        ops.push(`q 0 0 ${n(W)} ${n(y)} re W n /GS1 gs`);
+        [y * 0.70, y * 0.27].forEach(cy => ops.push(`q ${n(co)} ${n(si)} ${n(-si)} ${n(co)} ${n(W / 2)} ${n(cy)} cm BT 0.86 0.15 0.15 rg /F2 84 Tf ${n(-lm / 2)} ${n(-10 * mm)} Td ${lcPdfStr('NÃO IMPRIMIR')} Tj ET Q`));
+        ops.push('Q');
+        y -= 9 * mm; centro(y, 'AVISO: LAUDO EMITIDO EM CONJUNTO', true, 15, TINTA);
+        y -= 6 * mm; const hid = 9 * mm; caixa(M, y - hid, LW, hid, [.58, .64, .72], .6);
+        const xd = W - M - 62 * mm;
+        txt(M + 3 * mm, y - 6 * mm, 'PACIENTE:', true, 10, TINTA); txt(M + 24 * mm, y - 6 * mm, lcCortar(d.paciente, false, 10, xd - (M + 24 * mm) - 6), false, 10, TINTA);
+        txt(xd, y - 6 * mm, 'DATA DO EXAME:', true, 10, TINTA); txt(xd + 32 * mm, y - 6 * mm, d.data || '', false, 10, TINTA);
+        y -= hid + 7 * mm;
+        // quadro dos procedimentos
+        const xi = M + 5 * mm, wi = LW - 10 * mm, yTopo = y;
+        const l1 = lcQuebrar('1.  ' + d.principal, true, 12, wi), l2 = lcQuebrar('2.  ' + d.alvo, true, 12, wi), lmot = lcQuebrar('Motivo: ' + d.motivo, false, 11, wi);
+        y -= 7 * mm; txt(xi, y, 'PROCEDIMENTOS AVALIADOS NO MESMO LAUDO', true, 9, AZUL);
+        y -= 7 * mm; y = linhas(xi, y, l1, true, 12, TINTA, 15) + 15 - 4.6 * mm;
+        txt(xi + 6 * mm, y, 'O LAUDO ESTÁ AQUI — imprimir este', true, 9.5, VERDE);
+        y -= 7.4 * mm; y = linhas(xi, y, l2, true, 12, TINTA, 15) + 15 - 4.6 * mm;
+        txt(xi + 6 * mm, y, 'ESTE AVISO — não imprimir (o resultado está no laudo do procedimento 1)', true, 9.5, VERM);
+        y -= 3.9 * mm; ops.push(`0.78 0.83 0.9 RG 0.6 w ${n(xi)} ${n(y)} m ${n(W - M - 5 * mm)} ${n(y)} l S`);
+        y -= 5.5 * mm; y = linhas(xi, y, lmot, false, 11, TINTA, 15) + 15;
+        y -= 4 * mm; caixa(M, y, LW, yTopo - y, AZUL, 1);
+        y -= 8 * mm;
+        const passo = (tit, sub, c) => {
+            const ls = lcQuebrar(sub, false, 11.5, wi), h = 13 * mm + ls.length * 15;
+            caixa(M, y - h, LW, h, c, 1.3); txt(xi, y - 8 * mm, tit, true, 13, c); linhas(xi, y - 15 * mm, ls, false, 11.5, TINTA, 15);
+            y -= h + 5 * mm;
+        };
+        passo('RECEPÇÃO', 'Não imprima esta folha. Imprima e entregue só o laudo do procedimento 1. Ele vale também para este procedimento.', VERM);
+        passo('PACIENTE', 'Esta folha não é o seu resultado. Abra o exame do procedimento 1 e use Imprimir Laudo.', AZUL);
+        centro(y - 2 * mm, 'Este aviso não contém a descrição dos achados e não substitui o laudo.', false, 9.5, CINZA);
+        const conteudo = ops.join('\n');
+        const fonte = nome => `<< /Type /Font /Subtype /Type1 /BaseFont /${nome} /Encoding /WinAnsiEncoding >>`;
+        const objs = [
+            '<< /Type /Catalog /Pages 2 0 R >>',
+            '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+            `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> /ExtGState << /GS1 7 0 R >> >> >>`,
+            `<< /Length ${conteudo.length} >>\nstream\n${conteudo}\nendstream`,
+            fonte('Helvetica'), fonte('Helvetica-Bold'),
+            '<< /Type /ExtGState /ca 0.2 /CA 0.2 >>',
+            '<< /Title (NAO IMPRIMIR - aviso de laudo emitido em conjunto) /Producer (PACS Plus) >>'
+        ];
+        let pdf = '%PDF-1.4\n'; const pos = [];
+        objs.forEach((o, i) => { pos.push(pdf.length); pdf += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+        const xref = pdf.length;
+        pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n` + pos.map(p => String(p).padStart(10, '0') + ' 00000 n \n').join('');
+        pdf += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R /Info 8 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+        return pdf;
+    }
+    // motivo padrão por combinação conhecida (texto neutro: o paciente vê o aviso no portal)
+    const LC_FIM = '; por isso foram analisados e descritos em um único laudo.';
+    const LC_PARES = [
+        [/ABDOM\w* SUPERIOR/, /ABDOM\w* INFERIOR|PELV/, 'Os procedimentos foram realizados na mesma aquisição e correspondem ao estudo do abdome total'],
+        [/COLUNA.*(DORSAL|TORACICA)/, /COLUNA.*LOMBAR/, 'Os procedimentos foram realizados na mesma aquisição e avaliam segmentos contíguos da coluna'],
+        [/COLUNA.*CERVICAL/, /COLUNA.*(DORSAL|TORACICA)/, 'Os procedimentos foram realizados na mesma aquisição e avaliam segmentos contíguos da coluna'],
+        [/CRANIO/, /SEIOS|FACE/, 'Os procedimentos foram realizados na mesma aquisição e avaliam regiões contíguas'],
+        [/MAMA/, /AXILA/, 'Os procedimentos foram realizados no mesmo atendimento, com avaliação conjunta das mamas e das regiões axilares'],
+        [/INGUINAL/, /PAREDE ABDOMINAL/, 'Os procedimentos foram realizados no mesmo atendimento e avaliam regiões contíguas'],
+        [/TIREOIDE/, /DOPPLER/, 'Os procedimentos foram realizados no mesmo atendimento; o Doppler complementa o estudo da tireoide']
+    ];
+    function lcMotivo(a, b) {
+        const na = norm(a).toUpperCase(), nb = norm(b).toUpperCase();
+        const p = LC_PARES.find(([x, y]) => (x.test(na) && y.test(nb)) || (x.test(nb) && y.test(na)));
+        return (p ? p[2] : 'Os procedimentos foram realizados no mesmo atendimento e avaliados em conjunto') + LC_FIM;
+    }
+    // exs = [{ cod, pac, dia, sit, tipo, rad, temTexto, precisa, desc }] já lidos do PACS agora; meu = código do usuário logado
+    function lcPlano(exs, meu) {
+        const erro = m => ({ ok: false, erro: m });
+        if (!Array.isArray(exs) || exs.length < 2) return erro('Marque pelo menos 2 exames do mesmo paciente.');
+        if (exs.length > 5) return erro('Marque no máximo 5 exames.');
+        if (meu == null) return erro('Não consegui identificar o usuário logado no PACS.');
+        if (new Set(exs.map(e => e.cod)).size !== exs.length) return erro('Há exame repetido na seleção.');
+        if (exs.some(e => e.pac == null) || new Set(exs.map(e => String(e.pac))).size !== 1) return erro('Os exames marcados não são do mesmo paciente.');
+        if (exs.some(e => !e.dia) || new Set(exs.map(e => e.dia)).size !== 1) return erro('Os exames marcados não são do mesmo dia.');
+        const lib = exs.filter(e => e.sit === 'LIBERADO');
+        // todo laudo liberado vira lau_tipolaudo ANEXO no servidor (PDF assinado), então o que distingue o laudo de
+        // verdade de um aviso/telelaudo é ter TEXTO (lau_laudo) — conferido em paciente TESTE, 13/12/2026
+        const semTexto = lib.find(e => !e.temTexto);
+        if (semTexto) return erro(`O exame #${semTexto.cod} está liberado só com anexo, sem texto de laudo (aviso ou laudo externo). Desmarque-o.`);
+        const outro = lib.find(e => Number(e.rad) !== Number(meu));
+        if (outro) return erro(`O exame #${outro.cod} foi liberado por outro médico. Desmarque-o.`);
+        if (!lib.length) return erro('Nenhum dos exames marcados tem laudo liberado. Libere primeiro o laudo em um deles.');
+        if (lib.length > 1) return erro('Mais de um exame marcado já tem laudo liberado (#' + lib.map(e => e.cod).join(', #') + '). Deixe marcado só o que tem o laudo conjunto e os que estão em aberto.');
+        const principal = lib[0], alvos = exs.filter(e => e !== principal);
+        const ruim = alvos.find(e => e.sit !== 'ABERTO');
+        if (ruim) return erro(`O exame #${ruim.cod} está em ${ruim.sit || '?'}; só exame em ABERTO pode receber o aviso.`);
+        const comTexto = alvos.find(e => e.temTexto);
+        if (comTexto) return erro(`O exame #${comTexto.cod} já tem texto de laudo digitado. Apague o texto ou desmarque-o.`);
+        const semLaudo = alvos.find(e => e.precisa === false);
+        if (semLaudo) return erro(`O exame #${semLaudo.cod} está marcado como "não necessita de laudo".`);
+        return { ok: true, principal, alvos };
+    }
+    const lcDataBR = iso => { const m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? `${m[3]}/${m[2]}/${m[1]}` : ''; };
+    function lcResumo(e) {
+        e = (e && e.exame) || e || {};
+        const lau = e.laudo || null;
+        return {
+            cod: e.exa_codigo, pac: e.pac_codigo != null ? e.pac_codigo : (e.paciente || {}).pac_codigo, dia: String(e.exa_data || '').slice(0, 10),
+            sit: String(e.exa_situacao || '').toUpperCase(), tipo: String((lau && lau.lau_tipolaudo) || '').toUpperCase(),
+            rad: e.usu_codigo_radiologista != null ? e.usu_codigo_radiologista : (e.usu_radiologista || {}).usu_codigo,
+            temTexto: !!(lau && String(lau.lau_laudo || '').replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').trim()),
+            precisa: e.exa_idnnecessitalaudo, desc: String((e.tipoexame || {}).tpe_descricao || '').replace(/\s+/g, ' ').trim(),
+            nome: String((e.paciente || {}).pac_nome || '').trim(), bruto: e
+        };
+    }
+    const lcTok = () => localStorage.getItem('lwtoken') || '';
+    async function lcPost(path, corpo) {
+        const r = await fetch('/backend/api/' + path, { method: 'POST', headers: { 'x-access-token': lcTok(), 'Content-Type': 'application/json' }, body: JSON.stringify(corpo) });
+        if (r.status === 401 || r.status === 403) throw new Error('sessão do PACS expirada — entre de novo');
+        if (!r.ok) throw new Error('PACS respondeu HTTP ' + r.status);
+    }
+    async function lcLancar(comp, alvo, pdf, meu) {
+        let lau;
+        if (alvo.bruto.laudo) lau = Object.assign({}, alvo.bruto.laudo);
+        else {
+            const tmp = { laudo: JSON.parse(JSON.stringify(comp.laudo || {})), exame: { tipoexame: {} }, usu_codigo_radiologista: null };
+            comp.$options.methods.limparLaudo.call(tmp);
+            lau = tmp.laudo;
+        }
+        lau.exa_codigo = alvo.cod; lau.lau_situacao = 'LIBERADO'; lau.lau_tipolaudo = 'ANEXO';
+        lau.lau_laudoanexo = 'data:application/pdf;base64,' + btoa(pdf); lau.usu_codigo_radiologista = meu;
+        await lcPost('laudo', lau);
+        const depois = lcResumo(await pacsGet('exame/' + alvo.cod));
+        if (depois.sit !== 'LIBERADO' || depois.tipo !== 'ANEXO') throw new Error(`o exame #${alvo.cod} não ficou liberado com anexo (ficou ${depois.sit}/${depois.tipo || '—'})`);
+    }
+    // o PACS guarda a seleção da lista como CÓDIGOS de exame (conferido em 13/12/2026); aceita objeto por garantia
+    function lcSel(comp) { return (comp && Array.isArray(comp.examesSelecionado) ? comp.examesSelecionado : []).map(x => (x && typeof x === 'object') ? x.exa_codigo : x).filter(x => x != null); }
+    function lcFechar() { const w = document.getElementById('pp-lc'); if (w) { (w.__urls || []).forEach(u => URL.revokeObjectURL(u)); w.remove(); } }
+    async function lcAbrir() {
+        const comp = componenteLista(); if (!comp) return;
+        const sel = lcSel(comp);
+        lcFechar();
+        const w = document.createElement('div'); w.id = 'pp-lc'; w.__urls = [];
+        w.innerHTML = '<div class="lc-fundo"></div><div class="lc-jan" role="dialog" aria-label="Laudo conjunto"><div class="lc-top">🔗 Laudo conjunto<button class="lc-x" title="Fechar">✕</button></div><div class="lc-corpo">⏳ conferindo os exames no PACS…</div></div>';
+        document.body.appendChild(w);
+        w.querySelector('.lc-fundo').onclick = lcFechar; w.querySelector('.lc-x').onclick = lcFechar;
+        const corpo = w.querySelector('.lc-corpo');
+        let exs, plano; const meu = meuUsuCodigo();
+        try { exs = []; for (const c of sel) exs.push(lcResumo(await pacsGet('exame/' + c))); plano = lcPlano(exs, meu); }
+        catch (e) { plano = { ok: false, erro: e.message }; }
+        if (!document.body.contains(w)) return;
+        if (!plano.ok) { corpo.innerHTML = `<div class="lc-erro">⚠ ${esc(plano.erro)}</div><div class="lc-bts"><button class="lc-b sec" data-a="x">Fechar</button></div>`; corpo.querySelector('[data-a=x]').onclick = lcFechar; return; }
+        const p = plano.principal, mot = lcMotivo(p.desc, plano.alvos[0].desc);
+        const pdfDe = (a, motivo) => lcPdfAviso({ paciente: p.nome || a.nome, data: lcDataBR(p.dia), principal: p.desc, alvo: a.desc, motivo });
+        corpo.innerHTML = `
+<div class="lc-pac">${esc(p.nome)} · ${esc(lcDataBR(p.dia))}</div>
+<div class="lc-it ok"><b>1 · LAUDO</b> #${esc(p.cod)} — ${esc(p.desc)}<small>já liberado por você; é este que a recepção imprime</small></div>
+${plano.alvos.map(a => `<div class="lc-it av"><b>AVISO</b> #${esc(a.cod)} — ${esc(a.desc)}<small>em aberto; vai receber a folha “NÃO IMPRIMIR” e ficar liberado</small><button class="lc-b sec lc-ver" data-c="${esc(a.cod)}">👁 ver o aviso</button></div>`).join('')}
+<label class="lc-l">Motivo (aparece no aviso; o paciente vê — sem informação clínica)</label>
+<textarea class="lc-mot" maxlength="260" rows="3"></textarea>
+<div class="lc-st"></div>
+<div class="lc-bts"><button class="lc-b sec" data-a="x">Cancelar</button><button class="lc-b" data-a="ok">Confirmar e lançar ${plano.alvos.length} aviso(s)</button></div>`;
+        const ta = corpo.querySelector('.lc-mot'), st = corpo.querySelector('.lc-st'); ta.value = mot;
+        const motivo = () => ta.value.replace(/\s+/g, ' ').trim() || mot;
+        corpo.querySelector('[data-a=x]').onclick = lcFechar;
+        corpo.querySelectorAll('.lc-ver').forEach(b => { b.onclick = () => {
+            const a = plano.alvos.find(x => String(x.cod) === b.dataset.c), s = pdfDe(a, motivo()), u8 = new Uint8Array(s.length);
+            for (let i = 0; i < s.length; i++) u8[i] = s.charCodeAt(i);
+            const u = URL.createObjectURL(new Blob([u8], { type: 'application/pdf' })); w.__urls.push(u); window.open(u, '_blank');
+        }; });
+        corpo.querySelector('[data-a=ok]').onclick = async ev => {
+            const bt = ev.currentTarget; corpo.querySelectorAll('button, textarea').forEach(x => { x.disabled = true; });
+            const feitos = [], m = motivo();
+            try {
+                for (const a of plano.alvos) {
+                    st.textContent = `⏳ lançando o aviso no exame #${a.cod}…`;
+                    await lcLancar(comp, a, pdfDe(a, m), meu); feitos.push(a);
+                    try { await lcPost('exame/comentario', { exa_codigo: a.cod, acao_tipo: 'COMENTARIO', acao_comentario: `Laudo conjunto: este procedimento foi descrito no laudo do exame #${p.cod} (${p.desc}). Aqui foi lançado apenas o aviso "NÃO IMPRIMIR".` }); } catch (e) { /* o aviso já foi; comentário é só rastro */ }
+                }
+                try { await lcPost('exame/comentario', { exa_codigo: p.cod, acao_tipo: 'COMENTARIO', acao_comentario: 'Laudo conjunto: este laudo vale também para ' + feitos.map(a => `#${a.cod} (${a.desc})`).join('; ') + '.' }); } catch (e) { /* idem */ }
+                st.textContent = `✅ ${feitos.length} aviso(s) lançado(s). A assinatura digital entra sozinha em alguns segundos.`;
+                try { comp.$toast.success('Laudo conjunto: aviso lançado'); } catch (e) { /* ok */ }
+                try { comp.getExames({ limparExamesSelecionados: true }); } catch (e) { /* ok */ }
+                bt.remove(); const f = corpo.querySelector('[data-a=x]'); f.disabled = false; f.textContent = 'Fechar';
+            } catch (e) {
+                st.textContent = '⚠ ' + e.message + (feitos.length ? ` — já lançados: #${feitos.map(a => a.cod).join(', #')}` : ' — nada foi gravado');
+                const f = corpo.querySelector('[data-a=x]'); f.disabled = false; f.textContent = 'Fechar';
+                try { comp.getExames(); } catch (x) { /* ok */ }
+            }
+        };
+    }
+    setCss('pp-lc-css', `
+#pp-lc-btn { position: fixed; left: 50%; bottom: 46px; transform: translateX(-50%); z-index: 1500; background: #b91c1c; color: #fff; border: 0; border-radius: 22px; padding: 9px 20px; font: 700 14px Roboto, Arial, sans-serif; cursor: pointer; box-shadow: 0 6px 22px rgba(0,0,0,.5); }
+#pp-lc-btn:hover { filter: brightness(1.15); }
+#pp-lc { position: fixed; inset: 0; z-index: 2147483000; font-family: Roboto, Arial, sans-serif; }
+#pp-lc .lc-fundo { position: absolute; inset: 0; background: rgba(0,0,0,.6); }
+#pp-lc .lc-jan { position: absolute; top: 8vh; left: 50%; transform: translateX(-50%); width: min(640px, 94vw); max-height: 84vh; overflow: auto; background: #1e1e1e; color: #eee; border-radius: 8px; box-shadow: 0 10px 40px rgba(0,0,0,.6); }
+#pp-lc .lc-top { display: flex; align-items: center; justify-content: space-between; padding: 0 8px 0 16px; height: 42px; background: #b91c1c; color: #fff; font-weight: 700; font-size: 15px; }
+#pp-lc .lc-x { background: none; border: 0; color: #fff; font-size: 20px; cursor: pointer; width: 32px; height: 32px; }
+#pp-lc .lc-corpo { padding: 14px 16px 16px; font-size: 13.5px; line-height: 1.4; }
+#pp-lc .lc-pac { font-weight: 700; margin-bottom: 10px; }
+#pp-lc .lc-it { border-left: 4px solid #555; background: #262626; border-radius: 4px; padding: 8px 10px; margin-bottom: 8px; }
+#pp-lc .lc-it.ok { border-color: #22c55e; } #pp-lc .lc-it.av { border-color: #ef4444; }
+#pp-lc .lc-it small { display: block; opacity: .7; font-size: 12px; margin-top: 2px; }
+#pp-lc .lc-l { display: block; margin: 12px 0 4px; font-size: 12px; opacity: .8; }
+#pp-lc .lc-mot { width: 100%; box-sizing: border-box; background: #111; color: #eee; border: 1px solid #444; border-radius: 4px; padding: 6px 8px; font: 13px Roboto, Arial, sans-serif; resize: vertical; }
+#pp-lc .lc-st { min-height: 20px; margin-top: 8px; font-size: 13px; }
+#pp-lc .lc-erro { background: #3a1f1d; border: 1px solid #b91c1c; border-radius: 4px; padding: 10px 12px; }
+#pp-lc .lc-bts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+#pp-lc .lc-b { background: #b91c1c; color: #fff; border: 0; border-radius: 4px; padding: 7px 14px; font-weight: 700; font-size: 13px; cursor: pointer; }
+#pp-lc .lc-b.sec { background: #555; font-weight: 500; } #pp-lc .lc-b[disabled] { opacity: .45; cursor: default; }
+#pp-lc .lc-ver { margin-top: 6px; padding: 3px 10px; font-size: 12px; }`);
+    // botão só aparece com 2 a 5 exames marcados, todos do mesmo paciente e do mesmo dia
+    function lcBotao() {
+        let b = document.getElementById('pp-lc-btn');
+        const comp = on('laudoConjunto') && !ehViewer() ? componenteLista() : null;
+        const sel = lcSel(comp).map(c => (comp.exames || []).find(e => e.exa_codigo === c));
+        const pacDe = x => x.pac_codigo != null ? x.pac_codigo : (x.paciente || {}).pac_codigo;
+        const serve = sel.length >= 2 && sel.length <= 5 && sel.every(Boolean) && !comp.dialogLaudo && pacDe(sel[0]) != null
+            && sel.every(x => String(pacDe(x)) === String(pacDe(sel[0])) && String(x.exa_data || '').slice(0, 10) === String(sel[0].exa_data || '').slice(0, 10));
+        if (!serve) { if (b) b.remove(); return; }
+        if (!b) { b = document.createElement('button'); b.id = 'pp-lc-btn'; b.title = 'Um laudo para vários códigos: lança o aviso “NÃO IMPRIMIR” nos exames em aberto'; b.onclick = lcAbrir; document.body.appendChild(b); }
+        const t = `🔗 Laudo conjunto (${sel.length} exames)`; if (b.textContent !== t) b.textContent = t;
+    }
+    setInterval(() => { try { if (cfg.master) lcBotao(); } catch (e) { /* segue */ } }, 1000);
 
     // =====================================================================
     // 4. CALCULADORAS
