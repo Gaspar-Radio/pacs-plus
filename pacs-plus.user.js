@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PACS LADI - Plus (visual, pesquisa e calculadoras)
 // @namespace    http://tampermonkey.net/
-// @version      1.72.0
+// @version      1.72.1
 // @description  Substitui o Stylus, o “AM2 - Otimizar textos e colunas” e o “AM2 - Recolher painel de série única” por ajustes liga/desliga que localizam colunas e campos pelo NOME (não pela posição), + pesquisa rápida (Radiopaedia, e-Anatomy, Radiology Assistant…), links rápidos, calculadoras radiológicas, monitor de TC urgente e aviso de chegada do 1º paciente de US (ntfy).
 // @author       Dr. Gabriel Gaspar
 // @match        *://pacs.ladi.org.br/*
@@ -7177,8 +7177,9 @@ ${r.revisor === 'opus' ? '' : `<label title="Chama o Opus 5.5 sozinho em laudo e
         if (!lib.length) return erro('Nenhum dos exames marcados tem laudo liberado. Libere primeiro o laudo em um deles.');
         if (lib.length > 1) return erro('Mais de um exame marcado já tem laudo liberado (#' + lib.map(e => e.cod).join(', #') + '). Deixe marcado só o que tem o laudo conjunto e os que estão em aberto.');
         const principal = lib[0], alvos = exs.filter(e => e !== principal);
-        const ruim = alvos.find(e => e.sit !== 'ABERTO');
-        if (ruim) return erro(`O exame #${ruim.cod} está em ${ruim.sit || '?'}; só exame em ABERTO pode receber o aviso.`);
+        // 1.72.1: Revisar/Digitado SEM texto também serve (o usuário usa "Revisar" como marcador de pendência)
+        const ruim = alvos.find(e => !['ABERTO', 'REVISAR', 'DIGITADO'].includes(e.sit));
+        if (ruim) return erro(`O exame #${ruim.cod} está em ${ruim.sit || '?'}; só exame em Aberto, Revisar ou Digitado (sem texto) pode receber o aviso.`);
         const comTexto = alvos.find(e => e.temTexto);
         if (comTexto) return erro(`O exame #${comTexto.cod} já tem texto de laudo digitado. Apague o texto ou desmarque-o.`);
         const semLaudo = alvos.find(e => e.precisa === false);
@@ -7240,7 +7241,7 @@ ${r.revisor === 'opus' ? '' : `<label title="Chama o Opus 5.5 sozinho em laudo e
         corpo.innerHTML = `
 <div class="lc-pac">${esc(p.nome)} · ${esc(lcDataBR(p.dia))}</div>
 <div class="lc-it ok"><b>1 · LAUDO</b> #${esc(p.cod)} — ${esc(p.desc)}<small>já liberado por você; é este que a recepção imprime</small></div>
-${plano.alvos.map(a => `<div class="lc-it av"><b>AVISO</b> #${esc(a.cod)} — ${esc(a.desc)}<small>em aberto; vai receber a folha “NÃO IMPRIMIR” e ficar liberado</small><button class="lc-b sec lc-ver" data-c="${esc(a.cod)}">👁 ver o aviso</button></div>`).join('')}
+${plano.alvos.map(a => `<div class="lc-it av"><b>AVISO</b> #${esc(a.cod)} — ${esc(a.desc)}<small>${a.sit === 'ABERTO' ? 'em aberto' : 'em ' + esc(a.sit.toLowerCase()) + ', sem texto'}; vai receber a folha “NÃO IMPRIMIR” e ficar liberado</small><button class="lc-b sec lc-ver" data-c="${esc(a.cod)}">👁 ver o aviso</button></div>`).join('')}
 <label class="lc-l">Motivo (aparece no aviso; o paciente vê — sem informação clínica)</label>
 <textarea class="lc-mot" maxlength="260" rows="3"></textarea>
 <div class="lc-st"></div>
