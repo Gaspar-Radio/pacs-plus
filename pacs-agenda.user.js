@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PACS LADI - Agenda Operacional Master
 // @namespace    http://tampermonkey.net/
-// @version      9.12.0
+// @version      9.13.0
 // @description  Agenda integrada ao PACS (chegada pela hora da ficha, atendimento pela chegada das imagens, encaixe automático, contagem de pacientes/procedimentos), vagas da escala × agenda (com reconstrução do histórico da Prefeitura: planilha × PACS), painel financeiro pela produção, aba de saídas e anotações por paciente, sincronização Supabase blindada (fila offline, URL/chave saneadas, erros visíveis), LOGIN por e-mail/senha (Supabase Auth, sessão renovada sozinha), IA pela nuvem (chaves só no Supabase, com as chaves locais de reserva), TEMPO REAL entre os computadores (Realtime, com polling de reserva), envio forçado de todo o histórico local, Analytics de No-Show e espera pelas views da nuvem, No-Show por convênio e por horário, Dark Mode, Zoom, OCR de prints/PDF com Claude (Gemini reserva), importação automática da planilha da Prefeitura e Consulta de escalas/POPs.
 // @author       Dr. Gabriel Gaspar
 // @match        *://pacs.ladi.org.br/*
@@ -5057,7 +5057,7 @@
             const ult = rv.map(x => x.ultima).sort().pop();
             cAb = cartaoFin(`🗂 Em ABERTO — fora do valor (${nBR(abTot)})`,
                 finTab(['Mês', 'US', 'TC', '2º código*'], Object.keys(pm).sort().map(m => [mesNomeAno(m), pm[m].US || '—', pm[m].CT || '—', pm[m].par || '—']))
-                + `<div style="font-size:10.5px; margin-top:6px;">Conferência do comentário: <b style="color:#059669;">${nBR(rvN('justificado'))} justificado(s)</b> · <b style="color:${semJ ? '#dc2626' : 'inherit'};">${nBR(rvN('sem_justificativa'))} comentário sem justificativa · ${nBR(rvN('sem_comentario'))} sem comentário</b>${ult ? ` · última conferência ${new Date(ult).toLocaleString('pt-BR')}` : ' · ainda não conferido'}</div>`
+                + `<div id="finAbertosResumo" style="font-size:10.5px; margin-top:6px;">Conferência do comentário: <b style="color:#059669;">${nBR(rvN('justificado'))} justificado(s)</b> · <b style="color:${semJ ? '#dc2626' : 'inherit'};">${nBR(rvN('sem_justificativa'))} comentário sem justificativa · ${nBR(rvN('sem_comentario'))} sem comentário</b>${ult ? ` · última conferência ${new Date(ult).toLocaleString('pt-BR')}` : ' · ainda não conferido'}</div>`
                 + `<div style="margin-top:6px; display:flex; gap:8px; align-items:center; flex-wrap:wrap;"><button id="btnFinAbertos" style="background:#334155; color:#fff; border:none; border-radius:5px; padding:4px 10px; font-weight:700; font-size:10.5px; cursor:pointer;">🔎 Listar e conferir comentários (Opus)</button><span style="font-size:10px; color:#94a3b8;">lê o PACS ao vivo; no banco fica só nº do exame, situação e motivo curto (sem nome) · roda sozinho 1×/semana</span></div><div id="finAbertosLista" style="margin-top:6px;"></div>`,
                 'ABERTO a partir do dia seguinte ao exame não é laudo a fazer (lançamento errado, paciente chamado que não respondeu, 2º código de laudo conjunto…) — o motivo fica no comentário do exame no PACS. Sem comentário que explique = conferir: pode ser laudo esquecido. Exame relançado com outro número (ou já feito e liberado dias antes) conta como justificado sozinho, pelo histórico do paciente. *2º código: outro exame do mesmo paciente liberado no dia.'
                 + (bx ? ` Até out/2026: ${nBR(bx)} em ABERTO dados como baixa (competência conferida, sem pendência).` : ''));
@@ -5133,6 +5133,46 @@
         m.forte = m.dif !== 0 && (!l.img || (m.dif > 0 && m.dif <= 7));
         return m;
     }
+    // v9.13.0 — histórico do paciente ao redor do exame aberto (±60 dias), para consultar na própria lista. Fica só na memória da aba.
+    function abertoHistorico(l, exames) {
+        const d0 = Date.parse(l.dia + 'T12:00:00');
+        return (exames || []).filter(x => x && Math.abs(Date.parse(String(x.exa_data || '').slice(0, 10) + 'T12:00:00') - d0) <= 60 * 864e5)
+            .map(x => ({ cod: Number(x.exa_codigo), dia: String(x.exa_data || '').slice(0, 10), hora: String(x.exa_hora || '').slice(0, 5),
+                mod: (x.tipoexame && x.tipoexame.modalidade && x.tipoexame.modalidade.mod_sigla) || '', exame: cleanExamDesc(x.tipoexame && x.tipoexame.tpe_descricao) || '—',
+                sit: String(x.exa_situacao || '').toUpperCase(), img: !!x.exa_idnexecutadopacs, este: Number(x.exa_codigo) === Number(l.cod) }))
+            .sort((a, b) => (a.dia + a.hora < b.dia + b.hora ? -1 : 1));
+    }
+    // abre o visualizador do PACS para um exame do histórico (mesma chamada do botão "olho" do histórico; só leitura).
+    // A aba é aberta antes da consulta para o navegador não bloquear como pop-up.
+    function abertoViewerOk(caminho) { return /^\/viewer\/[^\s"'<>]+$/.test(String(caminho || '').trim()); }
+    async function abertoAbrirImagens(cod) {
+        const w = window.open('about:blank', '_blank');
+        try {
+            const r = await fetch(`${location.origin}/backend/api/exame/${Number(cod)}/imagens/url/viewer?tela=HISTORICOPACIENTE`, { headers: { 'x-access-token': pacsToken() } });
+            const t = (await r.text()).trim();
+            if (!r.ok || !abertoViewerOk(t)) throw new Error('o PACS não devolveu o endereço das imagens');
+            if (w) w.location.href = location.origin + t; else window.open(location.origin + t, '_blank');
+        } catch (e) { if (w) w.close(); alert('Não consegui abrir as imagens: ' + (e.message || e)); }
+    }
+    function abertoComentarioTexto(motivo, hojeIso) {
+        return `Exame em ABERTO conferido pelo radiologista em ${fmtBR(hojeIso)}: ${String(motivo || '').replace(/\s+/g, ' ').trim()}. Sem laudo a fazer.`;
+    }
+    // resposta do médico na lista: grava o comentário no exame do PACS (registro oficial) e marca como justificado na nuvem
+    async function abertoResolver(l, motivo) {
+        motivo = String(motivo || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+        if (motivo.length < 3) throw new Error('escreva o motivo');
+        let pacs = false;
+        try {
+            const r = await fetch(`${location.origin}/backend/api/exame/comentario`, { method: 'POST', headers: { 'x-access-token': pacsToken(), 'Content-Type': 'application/json' },
+                body: JSON.stringify({ exa_codigo: Number(l.cod), acao_tipo: 'COMENTARIO', acao_comentario: abertoComentarioTexto(motivo, getTodayIso()) }) });
+            pacs = r.ok;
+        } catch (e) { pacs = false; }
+        await requestSupabase('aberto_revisao?on_conflict=exa_codigo', 'POST',
+            [{ exa_codigo: Number(l.cod), dia: l.dia, modalidade: l.mod, situacao: 'justificado', motivo, n_comentarios: (l.coments ? l.coments.length : 0) + (pacs ? 1 : 0), revisado_em: new Date().toISOString(), por: 'manual' }],
+            { Prefer: 'resolution=merge-duplicates,return=minimal' });
+        l.situacao = 'justificado'; l.motivo = motivo; l.manual = true; l.semPacs = !pacs;
+        return pacs;
+    }
     async function abertosConferir(linhas) {
         const tok = pacsToken(), hist = new Map();
         for (const l of linhas) {
@@ -5145,6 +5185,7 @@
             if (l.pac) try {
                 if (!hist.has(l.pac)) { const r = await fetch(`${location.origin}/backend/api/paciente/${l.pac}`, { headers: { 'x-access-token': tok } }); hist.set(l.pac, r.ok ? ((await r.json()).exames || []) : []); }
                 l.rel = abertoCorrelacao(l, hist.get(l.pac));
+                l.hist = abertoHistorico(l, hist.get(l.pac));
             } catch (e) { /* sem histórico: segue só pelo comentário */ }
         }
         const comTexto = linhas.filter(l => l.coments.length);
@@ -5161,8 +5202,15 @@
             (m ? JSON.parse(m[0]) : []).forEach(x => res.set(Number(x.cod), x));
         }
         const agora = new Date().toISOString(), pc = String(navigator.platform || '').slice(0, 30);
+        // v9.13.0 — resposta dada pelo médico na própria lista (por = 'manual') vale mais que a leitura automática
+        const manuais = new Map();
+        if (linhas.length && getSupabaseConfig()) try {
+            const mr = await requestSupabase(`aberto_revisao?select=exa_codigo,motivo&por=eq.manual&situacao=eq.justificado&exa_codigo=in.(${linhas.map(l => Number(l.cod)).filter(Number.isFinite).join(',')})`, 'GET');
+            (Array.isArray(mr) ? mr : []).forEach(r => manuais.set(Number(r.exa_codigo), r.motivo || 'conferido pelo médico'));
+        } catch (e) { console.warn('[Agenda] respostas manuais dos abertos', e); }
         linhas.forEach(l => {
             const x = res.get(Number(l.cod));
+            l.manual = manuais.has(Number(l.cod));
             l.situacao = !l.coments.length ? 'sem_comentario' : x && x.justificado ? 'justificado' : 'sem_justificativa';
             l.motivo = !l.coments.length ? null : String((x && x.motivo) || (x ? '' : 'não classificado pela IA')).slice(0, 80) || null;
             // v9.12.0 — relançado / já feito em outro lançamento: deixa de ser pendência, mesmo sem comentário
@@ -5170,9 +5218,10 @@
                 if (l.rel.forte) { l.situacao = 'justificado'; l.motivo = l.rel.texto.slice(0, 80); }
                 else if (!l.motivo) l.motivo = ('conferir: ' + l.rel.texto).slice(0, 80);
             }
+            if (l.manual) { l.situacao = 'justificado'; l.motivo = String(manuais.get(Number(l.cod))).slice(0, 80); }
         });
         if (linhas.length && getSupabaseConfig()) await requestSupabase('aberto_revisao?on_conflict=exa_codigo', 'POST',
-            linhas.map(l => ({ exa_codigo: Number(l.cod), dia: l.dia, modalidade: l.mod, situacao: l.situacao, motivo: l.motivo, n_comentarios: l.coments.length, revisado_em: agora, por: pc })),
+            linhas.map(l => ({ exa_codigo: Number(l.cod), dia: l.dia, modalidade: l.mod, situacao: l.situacao, motivo: l.motivo, n_comentarios: l.coments.length, revisado_em: agora, por: l.manual ? 'manual' : pc })),
             { Prefer: 'resolution=merge-duplicates,return=minimal' });
         try { localStorage.setItem('agenda_abertos_conferido_em', agora); } catch (e) { /* ok */ }
         return linhas;
@@ -5203,11 +5252,41 @@
             linhas = await abertosConferir(linhas);
             await abertosLimpar(per.ini < ABERTO_DESDE ? ABERTO_DESDE : per.ini, per.fim, mods, linhas);
         } catch (e) { box.innerHTML = `<div style="color:#dc2626;">${escapeHtml(e.message || String(e))}</div>`; return; }
+        finAbertosLinhas = linhas; finAbertosRender();
+    }
+    let finAbertosLinhas = [];
+    const AB_SIT = { LIBERADO: 'liberado', ABERTO: 'aberto', REVISAR: 'em revisão', DIGITADO: 'digitado', ASSINAR: 'a assinar', PRELAUDO: 'pré-laudo', ANALISAR: 'a analisar' };
+    function abertoHistHtml(l) {
+        if (!l.hist || !l.hist.length) return '';
+        return `<details style="margin-top:3px; text-align:left;"><summary style="cursor:pointer; color:#60a5fa; font-size:10px;">🕘 histórico do paciente (${l.hist.length} exame(s) em ±60 dias)</summary><div style="font-size:10px; line-height:1.6; margin-top:3px; white-space:nowrap;">`
+            + l.hist.map(h => `<div style="${h.este ? 'font-weight:700; color:#fbbf24;' : ''}">${fmtBR(h.dia)} ${escapeHtml(h.hora)} · ${escapeHtml(h.mod === 'CT' ? 'TC' : h.mod)} · ${escapeHtml(h.exame)} · <span style="color:${h.sit === 'LIBERADO' ? '#059669' : h.sit === 'ABERTO' ? '#dc2626' : '#d97706'};">${escapeHtml(AB_SIT[h.sit] || h.sit.toLowerCase())}</span> · ${h.img ? `<a href="#" data-ab-img="${h.cod}" style="color:#60a5fa;" title="Abre as imagens deste exame no visualizador do PACS (nova aba)">👁 ver imagens</a>` : 'sem imagem'} · #${h.cod}${h.este ? ' (este)' : ''}</div>`).join('')
+            + '</div></details>';
+    }
+    function finAbertosRender() {
+        const box = document.getElementById('finAbertosLista'); if (!box) return;
+        const linhas = finAbertosLinhas;
         const rot = { justificado: '<span style="color:#059669;">✓ justificado</span>', sem_justificativa: '<b style="color:#dc2626;">⚠ comentário não justifica</b>', sem_comentario: '<b style="color:#dc2626;">⚠ sem comentário</b>' };
-        const ruins = linhas.filter(l => l.situacao !== 'justificado').length;
-        box.innerHTML = linhas.length ? `<div style="font-size:10.5px; margin-bottom:4px;"><b>${linhas.length}</b> exame(s) em ABERTO · <b style="color:${ruins ? '#dc2626' : '#059669'};">${ruins} a conferir</b> (sem comentário ou comentário que não explica, e sem relançamento do mesmo exame — pode ser laudo esquecido).</div><div style="max-height:320px; overflow:auto;">`
-            + finTab(['Data', 'Nº do exame', 'Mod.', 'Exame', 'Convênio', 'Conferência', 'Motivo'], linhas.map(l => [fmtBR(l.dia), `#${l.cod}`, l.mod === 'CT' ? 'TC' : 'US', escapeHtml(l.exame), escapeHtml(l.conv), rot[l.situacao], escapeHtml(l.motivo || (l.par ? '2º código? (outro exame liberado no dia)' : '—'))]))
+        const ruins = linhas.filter(l => l.situacao !== 'justificado').length, n = k => linhas.filter(l => l.situacao === k).length;
+        const res = document.getElementById('finAbertosResumo');
+        if (res) res.innerHTML = `Conferência do comentário: <b style="color:#059669;">${nBR(n('justificado'))} justificado(s)</b> · <b style="color:${ruins ? '#dc2626' : 'inherit'};">${nBR(n('sem_justificativa'))} comentário sem justificativa · ${nBR(n('sem_comentario'))} sem comentário</b> · conferido agora`;
+        const campo = l => l.situacao === 'justificado'
+            ? (l.manual ? `<span style="font-size:10px; color:#94a3b8;">respondido por você${l.semPacs ? ' <b style="color:#d97706;" title="O comentário não entrou no PACS; ficou só na Agenda">⚠ sem comentário no PACS</b>' : ''}</span>` : '')
+            : `<div style="display:flex; gap:4px; justify-content:flex-end;"><input data-ab-txt="${l.cod}" list="abMotivos" maxlength="80" placeholder="motivo (sem nome do paciente)" style="width:190px; font-size:10.5px; padding:3px 5px; border-radius:4px; border:1px solid #475569; background:#0f172a; color:#e2e8f0;"><button data-ab-ok="${l.cod}" title="Grava o motivo como comentário no exame do PACS e tira da lista de pendências" style="background:#059669; color:#fff; border:none; border-radius:4px; padding:3px 8px; font-weight:700; font-size:10.5px; cursor:pointer;">✓ Resolver</button></div>`;
+        box.innerHTML = linhas.length ? `<div style="font-size:10.5px; margin-bottom:4px;"><b>${linhas.length}</b> exame(s) em ABERTO · <b style="color:${ruins ? '#dc2626' : '#059669'};">${ruins} a conferir</b> (sem comentário ou comentário que não explica, e sem relançamento do mesmo exame — pode ser laudo esquecido). Abra o 🕘 histórico para ver o que foi feito e responda no campo ao lado.</div>`
+            + '<datalist id="abMotivos"><option value="Lançamento errado"><option value="Exame não realizado"><option value="Relançado com outro número"><option value="Paciente não compareceu"><option value="Paciente recusou o exame"><option value="Laudado junto com outro código"></datalist><div style="max-height:420px; overflow:auto;">'
+            + finTab(['Data', 'Nº do exame', 'Mod.', 'Exame', 'Convênio', 'Conferência', 'Motivo', 'Responder'], linhas.map(l => [fmtBR(l.dia), `#${l.cod}`, l.mod === 'CT' ? 'TC' : 'US', escapeHtml(l.exame) + abertoHistHtml(l), escapeHtml(l.conv), rot[l.situacao], escapeHtml(l.motivo || (l.par ? '2º código? (outro exame liberado no dia)' : '—')), campo(l)]))
             + '</div>' : '<div style="color:#059669;">Nenhum exame em ABERTO no período ✓</div>';
+        box.querySelectorAll('[data-ab-img]').forEach(a => { a.onclick = e => { e.preventDefault(); abertoAbrirImagens(Number(a.dataset.abImg)); }; });
+        box.querySelectorAll('[data-ab-ok]').forEach(b => {
+            const cod = Number(b.dataset.abOk), inp = box.querySelector(`[data-ab-txt="${cod}"]`);
+            const ir = async () => {
+                const l = finAbertosLinhas.find(x => Number(x.cod) === cod); if (!l || b.disabled) return;
+                b.disabled = true; b.textContent = '…';
+                try { await abertoResolver(l, inp.value); finAbertosRender(); }
+                catch (e) { b.disabled = false; b.textContent = '✓ Resolver'; inp.style.borderColor = '#dc2626'; inp.title = e.message || String(e); inp.focus(); }
+            };
+            b.onclick = ir; inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); ir(); } };
+        });
     }
     // conferência automática semanal (mês corrente e anterior), só na aba principal com PACS e nuvem logados
     async function abertosAutoSemanal() {
