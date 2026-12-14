@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PACS LADI - Plus (visual, pesquisa e calculadoras)
 // @namespace    http://tampermonkey.net/
-// @version      1.72.1
+// @version      1.73.1
 // @description  Substitui o Stylus, o “AM2 - Otimizar textos e colunas” e o “AM2 - Recolher painel de série única” por ajustes liga/desliga que localizam colunas e campos pelo NOME (não pela posição), + pesquisa rápida (Radiopaedia, e-Anatomy, Radiology Assistant…), links rápidos, calculadoras radiológicas, monitor de TC urgente e aviso de chegada do 1º paciente de US (ntfy).
 // @author       Dr. Gabriel Gaspar
 // @match        *://pacs.ladi.org.br/*
@@ -10,6 +10,11 @@
 // @updateURL    https://raw.githubusercontent.com/Gaspar-Radio/pacs-plus/main/pacs-plus.user.js
 // @downloadURL  https://raw.githubusercontent.com/Gaspar-Radio/pacs-plus/main/pacs-plus.user.js
 // ==/UserScript==
+
+// CHANGELOG
+// 1.73.1 — leitura do laudo: negação (sem/não/ausência de/nem), recorte do nódulo e VPS só da ACI. Flag continua desligada.
+// 1.73.0 — classificarTIRADS (ACR TI-RADS 2017) e classificarCarotidaSRU (consenso SRU 2003).
+// Flag confTiradsSru desligada por padrão. A regra aponta divergência entre a categoria ou o grau citados e os dados; não reescreve o laudo; medida não informada não é cobrada.
 
 (function () {
     'use strict';
@@ -54,6 +59,7 @@
         ['temaGrafite', 'Tema grafite no laudo', 'Moldura e barra do editor em cinza-escuro, coerentes com o tema escuro do PACS. O “papel” (normal / suave / escuro) troca no botão ◐ da barra única ou em ⚙️ Ajustes. Só a tela: a impressão não muda'],
         ['laudoBotoes', 'Laudo: linha de botões enxuta', 'Oculta Gravar áudio, Ass. Única/Dupla e os botões Assinar, Analisar e Pré-Laudo; alinha Padrão, Anexos, Visualizar, Imprimir e Resultado crítico numa linha só'],
         ['revisaoIA', 'Laudo: 🛡 Revisar (regras + IA)', 'Botão na barra do editor: regras fixas + Jev (checklist com probabilidade) + Claude Opus 5.5 (ou Sonnet) + Gemini 4 Hydrogen, procuram incompatibilidades (lado, sexo, corpo × conclusão, medidas/unidades, contraste, padrão do serviço…). ✍ Corrigir propõe antes → depois (conta: o Plus; frase/lado: Sonnet; diagnóstico: Opus) e só altera ao clicar Aplicar. Usa o login da Agenda'],
+        ['confTiradsSru', 'Laudo: conferir TI-RADS e carótidas', 'ACR TI-RADS 2017 e consenso SRU 2003: aponta divergência entre a categoria ou o grau citados e os dados descritos. Não reescreve o laudo. Medida não informada não é cobrada'],
         ['rodapeCompacto', 'Rodapé da lista compacto', 'Linha “Linhas por página / 1-50 de …” com 30 px de altura (antes ~60 px)'],
         ['zoomPdf', 'Laudo impresso (PDF) já abre com zoom', 'Ao clicar em Imprimir, a aba do PDF abre no zoom escolhido em ⚙️ Ajustes (padrão 110%) em vez de 100%. Só a visualização: o papel impresso não muda'],
         ['zoomLaudo', 'Laudo: zoom só da folha (A− 120% A+)', 'Controle na barra do editor: aumenta ou diminui só o texto da folha do laudo (90–160%), salvo neste computador. Só a tela: a impressão não muda'],
@@ -91,7 +97,7 @@
 
     // v1.18 — botões da barra do CKEditor ocultados (início do nome que aparece ao passar o mouse; um por linha)
     const CK_OCULTAR_PADRAO = 'Titulo\nSelecionar tudo\nLinha horizontal\nTachado'; // 1.18.1: Quebra de página voltou (o usuário usa)
-    const DEFAULT_OFF = ['ocultarRelatorios', 'ocultarSelecao', 'viewerRecolherTodos']; // começam desligados
+    const DEFAULT_OFF = ['ocultarRelatorios', 'ocultarSelecao', 'viewerRecolherTodos', 'confTiradsSru']; // começam desligados (v1.73: TI-RADS/SRU só depois de ligar em ⚙️ Ajustes)
     const LARGURA_COMPACTA = 1400; // modo automático: janela mais estreita que isto => compacto (ex.: meia tela)
 
     // Regras do prazo em dias úteis (aba ⏱ Prazos)
@@ -3090,6 +3096,521 @@ html[data-pp-viewer] #pp-urg { bottom: 40px; }`;
         return out;
     }
     // =====================================================================
+    // v1.73 — ACR TI-RADS 2017 e consenso SRU 2003 (flag confTiradsSru, desligada por padrão)
+    // Funções puras: somam a tabela e devolvem categoria/grau + conduta. A conferência no laudo
+    // só roda com a flag ligada, aponta divergência e NÃO põe fix (não reescreve o laudo).
+    // Medida ou descritor ausente não gera achado.
+    // Fontes: Tessler et al., JACR 2017;14:587-595. Grant et al., Radiology 2003;229:340-346.
+    // =====================================================================
+    const TIRADS_CORTE = {
+        TR3: { paaf: 2.5, seguir: 1.5, anos: '1, 3 e 5 anos' },
+        TR4: { paaf: 1.5, seguir: 1.0, anos: '1, 2, 3 e 5 anos' },
+        TR5: { paaf: 1.0, seguir: 0.5, anos: 'anual, até 5 anos' }
+    };
+    const GRAU_TXT = { normal: 'normal', lt50: '< 50%', s50_69: '50–69%', ge70: '≥ 70%', suboclusao: 'suboclusão', oclusao: 'oclusão' };
+    const FAIXA_TXT = { baixa: 'normal ou < 50%', media: '50–69%', alta: '≥ 70%' };
+    const SUG_CONF = 'Conferir o trecho. A regra não altera o laudo.';
+    const numOuNulo = v => {
+        if (v == null || v === '') return null;
+        const n = typeof v === 'number' ? v : num(v);
+        return Number.isFinite(n) && n >= 0 ? n : null;
+    };
+    const fmtLivre = n => fmt(n, Math.abs(n - Math.round(n)) < 1e-9 ? 0 : 1);
+    const boolOuNulo = v => {
+        if (v === true || v === false) return v;
+        if (v == null || v === '') return null;
+        const s = norm(String(v));
+        if (s === 'sim' || s === 'true' || s === 'presente') return true;
+        if (s === 'nao' || s === 'false' || s === 'ausente') return false;
+        return null;
+    };
+    function tokLista(v, mapa) {
+        if (v == null || v === '') return null;
+        const s = norm(String(v)).replace(/\s+/g, '');
+        return Object.prototype.hasOwnProperty.call(mapa, s) ? mapa[s] : null;
+    }
+    const tokComp = v => tokLista(v, { espongiforme: 'espongiforme', esp: 'espongiforme', cistica: 'cistica', cistico: 'cistica', mista: 'mista', misto: 'mista', solida: 'solida', solido: 'solida', indeterminada: 'indeterminada', indeterminado: 'indeterminada' });
+    const tokEco = v => tokLista(v, { anecoica: 'anecoica', anecoico: 'anecoica', isohiper: 'isoHiper', iso: 'isoHiper', hiper: 'isoHiper', hipo: 'hipo', hipoecoica: 'hipo', muitohipo: 'muitoHipo', indeterminada: 'indeterminada', indeterminado: 'indeterminada' });
+    const tokForma = v => tokLista(v, { largo: 'largo', alto: 'alto' });
+    const tokMargem = v => tokLista(v, { lisa: 'lisa', maldefinida: 'malDefinida', lobulada: 'lobulada', irregular: 'lobulada', extratireoidiana: 'extratireoidiana', ete: 'extratireoidiana', indeterminada: 'indeterminada', indeterminado: 'indeterminada' });
+    function normTR(v) {
+        if (v == null || v === '') return null;
+        const m = norm(String(v)).match(/tr\s*([1-5])\b/) || norm(String(v)).match(/^([1-5])$/);
+        return m ? 'TR' + m[1] : null;
+    }
+    function normConduta(v) {
+        if (v == null || v === '') return null;
+        const s = norm(String(v)).replace(/\s+/g, '');
+        if (s === 'paaf' || s === 'puncao' || s === 'biopsia') return 'paaf';
+        if (s === 'seguimento' || s === 'seguir' || s === 'controle') return 'seguimento';
+        if (s === 'nenhuma' || s === 'nada') return 'nenhuma';
+        if (s === 'naopaaf') return 'naoPaaf';
+        return null;
+    }
+    function normGrau(v) {
+        if (v == null || v === '') return null;
+        const s = norm(String(v)).replace(/\s+/g, '').replace(/[–—−]/g, '-').replace(/≥/g, '>=');
+        if (s === 'normal' || s === 'semestenose') return 'normal';
+        if (s === 'lt50' || s === '<50%' || s === '<50' || s === 'menorque50' || s === 'inferiora50') return 'lt50';
+        if (s === 's50_69' || s === '50-69%' || s === '50-69' || s === '50a69' || s === '50a69%') return 's50_69';
+        if (s === 'ge70' || s === '>=70%' || s === '>=70' || s === '>70' || s === '>70%') return 'ge70';
+        if (s === 'suboclusao' || s === 'quaseoclusao' || s === 'preoclusao') return 'suboclusao';
+        if (s === 'oclusao') return 'oclusao';
+        return null;
+    }
+    function categoriaDePontos(p) {
+        if (p === 0) return 'TR1';
+        if (p === 2) return 'TR2';
+        if (p === 3) return 'TR3';
+        if (p >= 4 && p <= 6) return 'TR4';
+        if (p >= 7) return 'TR5';
+        return null; // 1 ponto não é nível ACR
+    }
+    function categoriasNoIntervalo(min, max) {
+        const out = [];
+        for (let p = min; p <= Math.min(max, 40); p++) {
+            const c = categoriaDePontos(p);
+            if (c && out.indexOf(c) < 0) out.push(c);
+        }
+        return out;
+    }
+    function pontosFocos(arr) {
+        const mapa = { nenhum: 0, caudacometa: 0, cometa: 0, macro: 1, macrocalcificacao: 1, periferica: 2, anel: 2, rim: 2, puntiforme: 3, micro: 3, microcalcificacao: 3 };
+        const vals = [];
+        arr.forEach(f => {
+            const s = norm(String(f)).replace(/\s+/g, '');
+            if (Object.prototype.hasOwnProperty.call(mapa, s)) vals.push(mapa[s]);
+        });
+        if (!vals.length) return null;
+        const pos = vals.filter(v => v > 0);
+        const lista = pos.length ? pos : vals;
+        const u = [];
+        lista.forEach(v => { if (u.indexOf(v) < 0) u.push(v); });
+        return u.reduce((p, v) => p + v, 0);
+    }
+    function condutaDaCategoria(cat, diam) {
+        if (cat === 'TR1' || cat === 'TR2') return 'nenhuma';
+        const lim = TIRADS_CORTE[cat];
+        if (!lim || diam == null || !Number.isFinite(diam)) return null;
+        if (diam + 1e-9 >= lim.paaf) return 'paaf';
+        if (diam + 1e-9 >= lim.seguir) return 'seguimento';
+        return 'nenhuma';
+    }
+    function condutaConsenso(cats, diam, indefinido) {
+        if (indefinido) return 'nenhuma';
+        if (!cats.length) return null;
+        let comum = null;
+        for (let i = 0; i < cats.length; i++) {
+            const k = condutaDaCategoria(cats[i], diam);
+            if (k == null) return null;
+            if (comum == null) comum = k;
+            else if (comum !== k) return null;
+        }
+        return comum;
+    }
+    const TXT_COND = { paaf: 'PAAF', seguimento: 'seguimento', nenhuma: 'nem PAAF nem seguimento' };
+    function classificarTIRADS(a) {
+        a = a || {};
+        const comp = tokComp(a.composicao);
+        const vazio = () => ({ fonte: 'ACR TI-RADS 2017', pontos: null, pontosMin: null, pontosMax: null, categoria: null, categoriasPossiveis: [], indefinido: false, diametroCm: numOuNulo(a.diametroCm), paaf: null, seguimento: null, conduta: null, seguimentoAnos: null, condutaTexto: '', divergencias: [] });
+        if (!comp) return vazio(); // composição ausente: não cobra e não classifica
+        // White Paper: espongiforme (>50% de espaços císticos pequenos) = 0 e não soma as outras categorias.
+        let min, max;
+        if (comp === 'espongiforme') { min = 0; max = 0; }
+        else {
+            const eco = tokEco(a.ecogenicidade), forma = tokForma(a.forma), margem = tokMargem(a.margem);
+            const base = { cistica: 0, mista: 1, solida: 2, indeterminada: 2 }[comp];
+            const ecoP = eco ? { anecoica: 0, isoHiper: 1, hipo: 2, muitoHipo: 3, indeterminada: 1 }[eco] : null;
+            const formaP = forma ? { largo: 0, alto: 3 }[forma] : null;
+            const margP = margem ? { lisa: 0, malDefinida: 0, lobulada: 2, extratireoidiana: 3, indeterminada: 0 }[margem] : null;
+            const focP = a.focos == null ? null : (!a.focos.length ? 0 : pontosFocos([].concat(a.focos)));
+            const faixa = (p, lo, hi) => p == null ? [lo, hi] : [p, p];
+            const e = faixa(ecoP, 0, 3), f = faixa(formaP, 0, 3), m = faixa(margP, 0, 3), c = faixa(focP, 0, 6);
+            min = base + e[0] + f[0] + m[0] + c[0];
+            max = base + e[1] + f[1] + m[1] + c[1];
+        }
+        const indefinido = min === max && min === 1;
+        const cats = indefinido ? [] : categoriasNoIntervalo(min, max);
+        const diam = numOuNulo(a.diametroCm);
+        const conduta = condutaConsenso(cats, diam, indefinido);
+        const catUnica = cats.length === 1 ? cats[0] : null;
+        const citada = normTR(a.categoriaCitada);
+        const citadaC = normConduta(a.condutaCitada);
+        const div = [];
+        if (comp === 'espongiforme') {
+            const riscos = [];
+            if (tokForma(a.forma) === 'alto') riscos.push('mais alto que largo');
+            if (tokMargem(a.margem) === 'extratireoidiana') riscos.push('extensão extratireoidiana');
+            if (tokEco(a.ecogenicidade) === 'muitoHipo') riscos.push('muito hipoecoico');
+            if ([].concat(a.focos || []).some(f => /puntiform|micro/i.test(norm(String(f))))) riscos.push('foco puntiforme');
+            if (riscos.length) div.push({ tipo: 'espongiforme', msg: `ACR TI-RADS: nódulo espongiforme com descritor de alto risco (${riscos.join(', ')}). O White Paper não soma os outros pontos, mas o termo só vale se mais de 50% forem pequenos espaços císticos. Conferir o descritor.` });
+        }
+        if (citada) {
+            if (indefinido && (citada === 'TR3' || citada === 'TR4' || citada === 'TR5')) div.push({ tipo: 'categoria', msg: 'ACR TI-RADS: a soma é 1 ponto, que não é nível do ACR (o White Paper não atribui TR a 1 ponto; TR1 e TR2 não têm PAAF). O laudo cita ' + citada + '.' });
+            else if (catUnica && citada !== catUnica) div.push({ tipo: 'categoria', msg: `ACR TI-RADS: os descritores somam ${min} ponto${min === 1 ? '' : 's'} (${catUnica}). O laudo cita ${citada}.` });
+            else if (!catUnica && cats.length && cats.indexOf(citada) < 0) div.push({ tipo: 'categoria', msg: `ACR TI-RADS: com os descritores informados a soma fica entre ${min} e ${max} pontos (${cats.join(' ou ')}). O laudo cita ${citada}. Descritor não informado não foi cobrado.` });
+        }
+        if (citadaC && conduta) {
+            const negaPaaf = citadaC === 'naoPaaf';
+            if ((negaPaaf && conduta === 'paaf') || (!negaPaaf && citadaC !== conduta)) {
+                const lim = catUnica && TIRADS_CORTE[catUnica];
+                const extra = catUnica === 'TR5' && diam != null && diam < 1 ? ' PAAF de rotina não está indicada abaixo de 1,0 cm (5–9 mm só em circunstância específica).' : '';
+                const tam = diam != null ? `, ${fmtLivre(diam)} cm` : '';
+                const quem = catUnica || (indefinido ? '1 ponto' : cats.join('/'));
+                const limTxt = lim ? ` (PAAF se ≥ ${fmt(lim.paaf, 1)} cm; seguimento se ≥ ${fmt(lim.seguir, 1)} cm)` : '';
+                div.push({ tipo: 'conduta', msg: `ACR TI-RADS ${quem}${tam}: a conduta da tabela é ${TXT_COND[conduta]}${limTxt}. O laudo indica ${negaPaaf ? 'que não há PAAF' : TXT_COND[citadaC]}.${extra}` });
+            }
+        }
+        const anos = catUnica && TIRADS_CORTE[catUnica] ? TIRADS_CORTE[catUnica].anos : null;
+        let condutaTexto = '';
+        if (indefinido) condutaTexto = '1 ponto não é nível ACR. TR1 e TR2, os vizinhos, não têm PAAF nem seguimento.';
+        else if (catUnica === 'TR1' || catUnica === 'TR2') condutaTexto = 'Sem PAAF e sem seguimento.';
+        else if (catUnica && TIRADS_CORTE[catUnica]) {
+            const lim = TIRADS_CORTE[catUnica];
+            if (conduta == null) condutaTexto = `PAAF se ≥ ${fmt(lim.paaf, 1)} cm; seguimento se ≥ ${fmt(lim.seguir, 1)} cm (${lim.anos}).`;
+            else if (conduta === 'paaf') condutaTexto = `PAAF (≥ ${fmt(lim.paaf, 1)} cm). Abaixo disso, seguimento se ≥ ${fmt(lim.seguir, 1)} cm (${lim.anos}).`;
+            else if (conduta === 'seguimento') condutaTexto = `Seguimento (${lim.anos}). PAAF se ≥ ${fmt(lim.paaf, 1)} cm.`;
+            else condutaTexto = `Abaixo do limiar de seguimento (${fmt(lim.seguir, 1)} cm).`;
+        }
+        return {
+            fonte: 'ACR TI-RADS 2017',
+            pontos: min === max ? min : null,
+            pontosMin: min, pontosMax: max,
+            categoria: catUnica,
+            categoriasPossiveis: cats.slice(),
+            indefinido,
+            diametroCm: diam,
+            paaf: conduta == null ? null : conduta === 'paaf',
+            seguimento: conduta == null ? null : conduta === 'seguimento',
+            conduta, seguimentoAnos: anos, condutaTexto,
+            divergencias: div
+        };
+    }
+    function grauPorVpsPlaca(vps, placa, estreitamento) {
+        // Grant 2003: 125 e 230 entram em 50–69%; ≥ 70% é VPS estritamente acima de 230.
+        if (vps < 125) {
+            if (placa === false) return 'normal';
+            if (placa === true) return 'lt50';
+            return null;
+        }
+        if (vps <= 230) return placa === false ? null : 's50_69';
+        if (placa === false || estreitamento === false) return null;
+        return 'ge70';
+    }
+    function faixaPrimaria(grau, vps) {
+        if (grau === 'suboclusao' || grau === 'oclusao') return null; // VPS/razão/VDF variáveis ou não se aplicam
+        if (grau === 'normal' || grau === 'lt50') return 'baixa';
+        if (grau === 's50_69') return 'media';
+        if (grau === 'ge70') return 'alta';
+        if (vps == null) return null;
+        if (vps < 125) return 'baixa';
+        if (vps <= 230) return 'media';
+        return 'alta';
+    }
+    const faixaRazao = r => r < 2 ? 'baixa' : r <= 4 ? 'media' : 'alta';
+    const faixaVdf = v => v < 40 ? 'baixa' : v <= 100 ? 'media' : 'alta';
+    function citadoCompativel(grau, citado, vps, placa) {
+        if (!citado) return true;
+        if (grau) return grau === citado;
+        if (vps == null) return true; // VPS ausente: não cobra e não contradiz
+        if (vps < 125 && placa == null) return citado === 'normal' || citado === 'lt50';
+        return false;
+    }
+    function classificarCarotidaSRU(a) {
+        a = a || {};
+        const vps = numOuNulo(a.vps), vdf = numOuNulo(a.vdf), vpsAcc = numOuNulo(a.vpsAcc);
+        const placa = boolOuNulo(a.placa), estreitamento = boolOuNulo(a.estreitamento);
+        const sub = a.suboclusao === true, ocl = a.oclusao === true;
+        const citado = normGrau(a.grauCitado);
+        const div = [];
+        const razaoInformada = numOuNulo(a.razao);
+        const razaoCalc = vps != null && vpsAcc != null && vpsAcc > 0 ? vps / vpsAcc : null;
+        if (razaoInformada != null && razaoCalc != null && Math.abs(razaoCalc - razaoInformada) > Math.max(0.15, Math.abs(razaoInformada) * 0.1)) {
+            div.push({ tipo: 'razao_incoerente', msg: `SRU 2003: a razão ACI/ACC informada (${fmtLivre(razaoInformada)}) não confere com VPS ${fmtLivre(vps)} / VPS da ACC ${fmtLivre(vpsAcc)} (= ${fmtLivre(razaoCalc)}).` });
+        }
+        const razao = razaoInformada != null ? razaoInformada : razaoCalc;
+        let grau = null, criterio = null;
+        if (ocl && (vps == null || vps <= 0)) { grau = 'oclusao'; criterio = 'oclusao'; }
+        else if (sub) { grau = 'suboclusao'; criterio = 'suboclusao'; }
+        else if (vps != null) { grau = grauPorVpsPlaca(vps, placa, estreitamento); criterio = 'vps'; }
+        const faixa = faixaPrimaria(grau, vps);
+        const checagem = { razao: null, vdf: null };
+        if (faixa && razao != null) {
+            const fz = faixaRazao(razao);
+            checagem.razao = { valor: razao, faixa: fz, concorda: fz === faixa };
+            if (!checagem.razao.concorda) div.push({ tipo: 'checagem', msg: `SRU 2003: razão ACI/ACC ${fmtLivre(razao)} corresponde a ${FAIXA_TXT[fz]}, mas o critério principal (VPS${vps != null ? ' ' + fmtLivre(vps) + ' cm/s' : ''}) indica ${FAIXA_TXT[faixa]}. A razão não altera o grau.` });
+        }
+        if (faixa && vdf != null) {
+            const fz = faixaVdf(vdf);
+            checagem.vdf = { valor: vdf, faixa: fz, concorda: fz === faixa };
+            if (!checagem.vdf.concorda) div.push({ tipo: 'checagem', msg: `SRU 2003: VDF ${fmtLivre(vdf)} cm/s corresponde a ${FAIXA_TXT[fz]}, mas o critério principal (VPS${vps != null ? ' ' + fmtLivre(vps) + ' cm/s' : ''}) indica ${FAIXA_TXT[faixa]}. A VDF não altera o grau.` });
+        }
+        if (ocl && vps != null && vps > 0 && citado === 'oclusao') {
+            div.push({ tipo: 'grau', msg: `SRU 2003: oclusão exige ausência de luz e de fluxo. Há VPS de ${fmtLivre(vps)} cm/s, incompatível com oclusão.` });
+        } else if (citado && placa === false && vps != null && vps >= 125 && grau == null) {
+            div.push({ tipo: 'grau_sem_placa', msg: `SRU 2003: VPS ${fmtLivre(vps)} cm/s com placa ausente não recebe grau no consenso (a tabela exige placa a partir de 125 cm/s). O laudo cita ${GRAU_TXT[citado]}.` });
+        } else if (citado && !citadoCompativel(grau, citado, vps, placa)) {
+            let msg;
+            if (grau === 'suboclusao') msg = `SRU 2003: luz muito estreita ao Doppler colorido é suboclusão (a VPS é variável e não reclassifica). O laudo cita ${GRAU_TXT[citado]}.`;
+            else if (grau === 'oclusao') msg = `SRU 2003: ausência de luz e de fluxo é oclusão. O laudo cita ${GRAU_TXT[citado]}.`;
+            else if (grau) msg = `SRU 2003: VPS ${fmtLivre(vps)} cm/s indica ${GRAU_TXT[grau]}. O laudo cita ${GRAU_TXT[citado]}.`;
+            else if (vps != null && vps >= 125 && vps <= 230 && placa === false) msg = `SRU 2003: VPS ${fmtLivre(vps)} cm/s está em 125–230 cm/s, mas sem placa o consenso não confirma 50–69%. O laudo cita ${GRAU_TXT[citado]}.`;
+            else if (vps != null && vps > 230 && (placa === false || estreitamento === false)) msg = `SRU 2003: VPS ${fmtLivre(vps)} cm/s é > 230 cm/s, mas sem placa visível e estreitamento da luz o consenso não confirma ≥ 70%. O laudo cita ${GRAU_TXT[citado]}.`;
+            else if (vps != null && vps < 125) msg = `SRU 2003: VPS ${fmtLivre(vps)} cm/s é < 125 cm/s (normal sem placa, ou < 50% com placa). O laudo cita ${GRAU_TXT[citado]}.`;
+            else msg = `SRU 2003: os dados informados não confirmam ${GRAU_TXT[citado]}.`;
+            div.push({ tipo: 'grau', msg });
+        }
+        return { fonte: 'SRU 2003', grau, grauTexto: GRAU_TXT[grau] || '', criterio, checagem, divergencias: div };
+    }
+    function negadoAntes(texto, indice) {
+        const antes = texto.slice(0, indice);
+        const corte = Math.max(antes.lastIndexOf('.'), antes.lastIndexOf(';'), antes.lastIndexOf('\n'), antes.lastIndexOf('!'), antes.lastIndexOf('?'), antes.lastIndexOf(','));
+        const oracao = antes.slice(corte + 1);
+        const janela = oracao.slice(Math.max(0, oracao.length - 30));
+        return /(?:^|\s|\(|,)(?:sem|n[ãa]o|aus[êe]ncia de|nem)\b/i.test(janela);
+    }
+    function matchNaoNegado(texto, re) {
+        const g = new RegExp(re.source, 'gi');
+        let m;
+        while ((m = g.exec(texto))) {
+            if (!negadoAntes(texto, m.index)) return m;
+            if (!m[0]) g.lastIndex++;
+        }
+        return null;
+    }
+    function idxsDe(t, reSrc) {
+        const r = new RegExp(reSrc, 'gi'), idxs = [];
+        let m;
+        while ((m = r.exec(t))) { idxs.push(m.index); if (!m[0]) r.lastIndex++; }
+        return idxs;
+    }
+    function fimTrecho(t, inicio, fimMax) {
+        const rest = t.slice(inicio, fimMax);
+        const cortes = [];
+        const imp = rest.search(/\b(?:impress[aã]o|conclus[aã]o)\b/i);
+        if (imp > 0) cortes.push(imp);
+        const blank = rest.search(/\n\s*\n/);
+        if (blank > 0) cortes.push(blank);
+        const sec = rest.slice(1).search(/(?:^|[.\n])\s*(?:(?:o|a|os|as)\s+)?(?:par[êe]nquima|lobos?|istmo|gl[âa]ndula|doppler|linfonodo)/i);
+        if (sec > 0) cortes.push(sec + 1);
+        const fim = cortes.length ? Math.min.apply(null, cortes) : rest.length;
+        return inicio + fim;
+    }
+    function lerComposicao(t) {
+        if (matchNaoNegado(t, /espongiforme/i)) return 'espongiforme';
+        if (matchNaoNegado(t, /composi[çc][ãa]o[^.\n]{0,40}(?:indeterminad|n[ãa]o determin)/i)) return 'indeterminada';
+        if (matchNaoNegado(t, /misto|s[óo]lido\s*[-–]?\s*c[ií]stic|c[ií]stic[oa]\s+e\s+s[óo]lid|s[óo]lid[oa]\s+e\s+c[ií]stic|parcialmente c[ií]stic|predominantemente s[óo]lid|predominantemente c[ií]stic|[áa]reas c[ií]stic|componente c[ií]stic|degenera[çc][ãa]o c[ií]stic|cisto com componente s[óo]lid|s[óo]lid[oa]\s+com\b[^.\n]{0,40}c[ií]stic/i)) return 'mista';
+        const sol = matchNaoNegado(t, /quase (?:totalmente |todo |toda )?s[óo]lid|(?<![-\w])s[óo]lid[oa]/i);
+        const cis = matchNaoNegado(t, /quase (?:totalmente |toda |todo )?c[ií]stic|(?<![-\w])c[ií]stic[oa]/i);
+        if (sol && cis) return 'mista';
+        if (cis && !sol) return 'cistica';
+        if (sol) return 'solida';
+        return null;
+    }
+    function lerEco(t) {
+        const s = t.replace(/halo\s+hipoeco\w*/gi, ' ');
+        if (matchNaoNegado(s, /ecogenicidade[^.\n]{0,40}(?:indeterminad|n[ãa]o determin)/i)) return 'indeterminada';
+        if (matchNaoNegado(s, /muito hipoeco|marcadamente hipoeco/i)) return 'muitoHipo';
+        if (matchNaoNegado(s, /hipoeco/i)) return 'hipo';
+        if (matchNaoNegado(s, /isoeco|hipereco/i)) return 'isoHiper';
+        if (matchNaoNegado(s, /anecoic/i)) return 'anecoica';
+        return null;
+    }
+    function lerForma(t) {
+        if (matchNaoNegado(t, /n[ãa]o(?:\s+[eé])?\s+mais alto que largo|mais largo que alto/i)) return 'largo';
+        if (matchNaoNegado(t, /mais alto que largo/i)) return 'alto';
+        return null;
+    }
+    function lerMargem(t) {
+        if (matchNaoNegado(t, /extratireoid/i)) return 'extratireoidiana';
+        if (matchNaoNegado(t, /margem[^.\n]{0,40}(?:indeterminad|n[ãa]o determin)/i)) return 'indeterminada';
+        if (matchNaoNegado(t, /lobulad|irregular/i)) return 'lobulada';
+        if (matchNaoNegado(t, /mal definid/i)) return 'malDefinida';
+        if (matchNaoNegado(t, /margens? lis|contornos? lis|(?<!ir)regular/i)) return 'lisa';
+        return null;
+    }
+    function lerFocos(t) {
+        const f = [];
+        const add = (re, nome) => { if (matchNaoNegado(t, re)) f.push(nome); };
+        add(/macrocalcific/i, 'macro');
+        add(/calcifica[çc][ãa]o perif|calcifica[çc][õo]es perif|em anel/i, 'periferica');
+        add(/puntiforme|microcalcific/i, 'puntiforme');
+        const cauda = matchNaoNegado(t, /cauda de cometa/i);
+        if (cauda) {
+            const ctx = t.slice(Math.max(0, cauda.index - 24), cauda.index + cauda[0].length + 48);
+            if (/grande|>\s*1\s*mm|componente c[ií]stic|em (?:cisto|[áa]rea c[ií]stic)|c[ií]stic/i.test(ctx)) f.push('caudaCometa');
+            else f.push('caudaIndefinida');
+        }
+        if (/(?:sem|aus[êe]ncia de|nenhum)\s+(?:foco|focos|calcifica)/i.test(t) && !/(?:sem|aus[êe]ncia de)\s+(?:micro|macro|puntiform|perif)/i.test(t)) f.push('nenhum');
+        const pos = f.filter(x => x !== 'nenhum' && x !== 'caudaCometa' && x !== 'caudaIndefinida');
+        if (pos.length) return pos;
+        if (f.indexOf('caudaIndefinida') >= 0 && f.indexOf('nenhum') < 0 && f.indexOf('caudaCometa') < 0) return null;
+        if (f.indexOf('nenhum') >= 0 || f.indexOf('caudaCometa') >= 0) return f.filter(x => x !== 'caudaIndefinida');
+        return null;
+    }
+    function maiorCmNodulo(t) {
+        const re = /(?:medindo|mede|medidas?)\s+(?:de\s+)?(\d+(?:[.,]\d+)?)(?:\s*[x×]\s*(\d+(?:[.,]\d+)?))?(?:\s*[x×]\s*(\d+(?:[.,]\d+)?))?\s*(cm|mm)\b(?![³²3/])/gi;
+        let m, max = null;
+        while ((m = re.exec(t))) {
+            if (negadoAntes(t, m.index)) continue;
+            const f = m[4].toLowerCase() === 'mm' ? 0.1 : 1;
+            [m[1], m[2], m[3]].forEach(x => { if (x == null) return; const d = num(x) * f; if (Number.isFinite(d) && (max == null || d > max)) max = d; });
+        }
+        return max;
+    }
+    function citarTR(t) {
+        const re = /(?:\b(EU|Kwak|K)\s*-?\s*)?(?:TI-?\s*RADS|TIRADS)\s*(?:categoria\s*)?(?:TR\s*)?([1-5])\b|\bTR\s*([1-5])\b/gi;
+        let m;
+        while ((m = re.exec(t))) {
+            if (m[1]) continue;
+            if (negadoAntes(t, m.index)) continue;
+            const n = m[2] || m[3];
+            if (n) return 'TR' + n;
+        }
+        return null;
+    }
+    function lerConduta(t) {
+        const semPaaf = /sem (?:necessidade de |indica[çc][ãa]o de )?(?:PAAF|pun[çc][ãa]o|bi[óo]psia)|(?:PAAF|pun[çc][ãa]o|bi[óo]psia)[^.\n]{0,40}n[ãa]o(?:\s+\S+){0,4}\s*indicad|n[ãa]o (?:h[áa] |tem )?(?:necessidade|indica[çc][ãa]o) de (?:PAAF|pun[çc][ãa]o|bi[óo]psia)|dispensa(?:r)? (?:a )?(?:PAAF|pun[çc][ãa]o|bi[óo]psia)/i.test(t);
+        const comPaaf = !semPaaf && /(?:indicad[ao]s?|recomendada?s?|realizar|propor)\s+(?:a\s+|o\s+)?(?:PAAF|pun[çc][ãa]o|bi[óo]psia)|(?:PAAF|pun[çc][ãa]o aspirativa|bi[óo]psia)\s+(?:indicad|recomendad|deve ser realizada|a realizar)/i.test(t);
+        const semSeg = /sem (?:necessidade de )?seguimento|sem controle ultrassonogr|dispensa(?:r)? seguimento|n[ãa]o (?:h[áa] |requer |necessita de? |tem )?(?:necessidade de )?seguimento/i.test(t);
+        const comSeg = !semSeg && /seguimento|controle ultrassonogr[áa]fico/i.test(t);
+        if (comPaaf) return 'paaf';
+        if (comSeg) return 'seguimento';
+        if (semPaaf && semSeg) return 'nenhuma';
+        if (semPaaf) return 'naoPaaf';
+        return null;
+    }
+    function lerVps(t) {
+        const res = [
+            /(?:VPS|PSV|pico sist[óo]lico)\s*(?:da\s+|de\s+)?(?:ACI|car[óo]tida interna)\s*(?:de\s*)?(\d+(?:[.,]\d+)?)/i,
+            /(?:ACI|car[óo]tida interna)[^.\n]{0,80}?(?:VPS|PSV|pico sist[óo]lico)\s*(?:de\s*)?(\d+(?:[.,]\d+)?)/i,
+            /(?:VPS|PSV)\s*(?:de\s*)?(\d+(?:[.,]\d+)?)[^.\n]{0,30}?(?:ACI|\binterna\b)/i
+        ];
+        for (let i = 0; i < res.length; i++) {
+            const g = new RegExp(res[i].source, 'gi');
+            let m;
+            while ((m = g.exec(t))) {
+                if (/\b(?:ACC|ACE|externa)\b/i.test(m[0]) && !/\b(?:ACI|interna)\b/i.test(m[0])) continue;
+                if (negadoAntes(t, m.index)) continue;
+                return num(m[1]);
+            }
+        }
+        return null;
+    }
+    function lerVdf(t) {
+        const g = /(?:VDF|EDV|diast[óo]lica final)(?:\s+da\s+(?:ACI|car[óo]tida interna))?\s*(?:de\s*)?(\d+(?:[.,]\d+)?)/gi;
+        let m;
+        while ((m = g.exec(t))) {
+            if (negadoAntes(t, m.index)) continue;
+            const antes = t.slice(Math.max(0, m.index - 24), m.index);
+            if (/\b(?:ACC|ACE|externa)\b/i.test(antes) && !/\b(?:ACI|interna)\b/i.test(antes)) continue;
+            return num(m[1]);
+        }
+        return null;
+    }
+    function lerRazao(t) {
+        const m = matchNaoNegado(t, /raz[ãa]o(?:\s*(?:ACI\s*\/\s*ACC|VPS))?\s*(?:de\s*|=\s*)?(\d+(?:[.,]\d+)?)/i);
+        return m ? num(m[1]) : null;
+    }
+    function lerVpsAcc(t) {
+        const m = matchNaoNegado(t, /(?:VPS|PSV)\s*(?:da\s+|de\s+)?ACC\s*(?:de\s*)?(\d+(?:[.,]\d+)?)/i);
+        return m ? num(m[1]) : null;
+    }
+    function lerPlaca(t) {
+        if (matchNaoNegado(t, /\bplacas?\b|espessamento (?:mio)?intimal/i)) return true;
+        if (/\bplacas?\b|espessamento (?:mio)?intimal/i.test(t)) return false;
+        return null;
+    }
+    function lerEstreitamento(t) {
+        if (matchNaoNegado(t, /estreitamento|luz (?:reduzida|estreita)|redu[çc][ãa]o da luz/i)) return true;
+        if (/estreitamento|luz (?:reduzida|estreita)|redu[çc][ãa]o da luz|luz preservada/i.test(t)) return false;
+        return null;
+    }
+    function lerMorfologia(t) {
+        const sub = !!matchNaoNegado(t, /luz filiforme|fluxo filiforme|quase oclus|sub-?oclus|pr[ée]-?oclus|oclus[ãa]o subtotal|luz muito estreita/i);
+        const ocl = !!matchNaoNegado(t, /oclus[ãa]o total|aus[êe]ncia de fluxo|sem fluxo detect[áa]vel|n[ãa]o se detecta (?:fluxo|luz)|sem luz patente|\boclus[ãa]o\b/i);
+        return { suboclusao: sub, oclusao: ocl && !sub };
+    }
+    function lerGrauCitado(t) {
+        if (matchNaoNegado(t, /sub-?oclus|pr[ée]-?oclus|quase oclus/i)) return 'suboclusao';
+        if (matchNaoNegado(t, /\boclus[ãa]o\b/i)) return 'oclusao';
+        if (matchNaoNegado(t, /≥\s*70|>\s*70|>=\s*70|maior ou igual a 70|superior a 70/i)) return 'ge70';
+        if (matchNaoNegado(t, /50\s*(?:a|–|-|—)\s*69/i)) return 's50_69';
+        if (matchNaoNegado(t, /<\s*50|menor que 50|inferior a 50/i)) return 'lt50';
+        if (matchNaoNegado(t, /sem estenose(?!\s+significativa)/i)) return 'normal';
+        return null;
+    }
+    function itemCls(idx, d, regra, cat) {
+        const atencao = d.tipo === 'checagem' || d.tipo === 'razao_incoerente' || d.tipo === 'conduta' || d.tipo === 'grau_sem_placa' || d.tipo === 'espongiforme';
+        return { cat, grav: atencao ? 'atencao' : 'grave', idx, msg: d.msg, sug: SUG_CONF, regra };
+    }
+    function regraTir(d) {
+        if (d.tipo === 'conduta') return 'tirads:conduta';
+        if (d.tipo === 'espongiforme') return 'tirads:espongiforme';
+        return 'tirads:categoria';
+    }
+    function regraSru(d) {
+        if (d.tipo === 'grau' || d.tipo === 'grau_sem_placa') return 'sru:grau';
+        if (d.tipo === 'razao_incoerente') return 'sru:razao';
+        return 'sru:checagem';
+    }
+    function conferirTiradsTexto(t) {
+        const out = [];
+        const idxs = idxsDe(t, '\\bn[óo]dulo\\b');
+        if (!idxs.length) return out;
+        const ped = idxs.map((i, n) => {
+            const fimMax = n + 1 < idxs.length ? idxs[n + 1] : t.length;
+            const fim = fimTrecho(t, i, fimMax);
+            return { idx: i, txt: t.slice(i, fim) };
+        });
+        const impM = /impress[aã]o|conclus[aã]o/i.exec(t);
+        const imp = impM ? t.slice(impM.index) : '';
+        const comComp = ped.filter(p => lerComposicao(p.txt));
+        if (comComp.length === 1 && !citarTR(comComp[0].txt) && citarTR(imp)) {
+            const frases = imp.split(/[.\n]/).filter(s => /TI-?\s*RADS|TIRADS|\bTR\s*[1-5]\b|PAAF|seguimento|pun[çc][ãa]o/i.test(s)).join('. ');
+            for (let i = 0; i < ped.length; i++) if (ped[i] === comComp[0]) ped[i] = { idx: ped[i].idx, txt: ped[i].txt + '\n' + frases };
+        }
+        ped.forEach(p => {
+            const ach = { composicao: lerComposicao(p.txt), ecogenicidade: lerEco(p.txt), forma: lerForma(p.txt), margem: lerMargem(p.txt), focos: lerFocos(p.txt), diametroCm: maiorCmNodulo(p.txt), categoriaCitada: citarTR(p.txt), condutaCitada: lerConduta(p.txt) };
+            if (!ach.composicao) return;
+            classificarTIRADS(ach).divergencias.forEach(d => out.push(itemCls(p.idx, d, regraTir(d), 'classificacao')));
+        });
+        return out;
+    }
+    function conferirCarotidaTexto(t) {
+        const ambos = /direit/.test(norm(t)) && /esquerd/.test(norm(t));
+        const impM = /impress[aã]o|conclus[aã]o/i.exec(t);
+        const corpo = impM ? t.slice(0, impM.index) : t;
+        const imp = impM ? t.slice(impM.index) : '';
+        let idxs = idxsDe(corpo, 'car[óo]tida(?:\\s+interna)?\\s+(?:direita|esquerda)|ACI\\s+(?:direita|esquerda)');
+        if (idxs.length < 2) {
+            const alt = idxsDe(corpo, '[àa]\\s+direita|[àa]\\s+esquerda|lado\\s+direito|lado\\s+esquerdo');
+            if (alt.length >= 2) idxs = alt;
+        }
+        if (ambos && idxs.length < 2) return [];
+        const ped = idxs.length >= 2 ? idxs.map((i, n) => {
+            const fim = n + 1 < idxs.length ? idxs[n + 1] : corpo.length;
+            const txt = corpo.slice(i, fim);
+            const lado = /direit/.test(norm(txt)) ? 'direit' : (/esquerd/.test(norm(txt)) ? 'esquerd' : '');
+            const extra = lado ? imp.split(/[.\n]/).filter(l => norm(l).indexOf(lado) >= 0).join('. ') : '';
+            return { idx: i, txt: txt + '\n' + extra };
+        }) : [{ idx: idxs[0] || 0, txt: t }];
+        const out = [];
+        ped.forEach(p => {
+            const mor = lerMorfologia(p.txt);
+            const dados = { vps: lerVps(p.txt), vdf: lerVdf(p.txt), razao: lerRazao(p.txt), vpsAcc: lerVpsAcc(p.txt), placa: lerPlaca(p.txt), estreitamento: lerEstreitamento(p.txt), suboclusao: mor.suboclusao, oclusao: mor.oclusao, grauCitado: lerGrauCitado(p.txt) };
+            if (dados.vps == null && dados.vdf == null && dados.razao == null && !dados.suboclusao && !dados.oclusao) return;
+            classificarCarotidaSRU(dados).divergencias.forEach(d => out.push(itemCls(p.idx, d, regraSru(d), 'medidas')));
+        });
+        return out;
+    }
+    function conferirClassificacoes(c, t) {
+        const ex = norm(c && c.exame);
+        const out = [];
+        if (/tireo|tiroi/.test(ex)) conferirTiradsTexto(t).forEach(x => out.push(x));
+        if (/carot/.test(ex)) conferirCarotidaTexto(t).forEach(x => out.push(x));
+        return out;
+    }
     // v1.69 — RESÍDUO DE IA ("Texto de IA / rascunho")
     // Frases que a IA redatora deixa no laudo e que não são texto de laudo: referência à fonte ("conforme imagem fornecida"),
     // voz de assistente ("segue o laudo"), formatação de chat (**, ##), lacuna declarada ("não informado"), dúvida do
@@ -3356,6 +3877,8 @@ html[data-pp-viewer] #pp-urg { bottom: 40px; }`;
             add('padrao', 'atencao', gr.index, 'Esteatose graduada como moderada/acentuada sem descrição de atenuação posterior do feixe.', 'Grau II/III exige atenuação e redução da visualização das estruturas profundas (padrão do serviço).');
         // ---- Referências do serviço (aprovadas 15/10/2026): confere só medida INFORMADA; nunca cobra medida ausente ----
         refsServico(c, t, iImp >= 0 ? imp : '').forEach(x => { add(x.cat, 'atencao', x.idx, x.msg, x.sug).regra = x.regra; });
+        // v1.73 — só com a flag ligada. Sem fix: a divergência é apontada e o laudo não é reescrito.
+        if (on('confTiradsSru')) conferirClassificacoes(c, t).forEach(x => { const it = add(x.cat, x.grav, x.idx, x.msg, x.sug); it.regra = x.regra; });
         if (!c.critico) {
             for (const k of CRITICOS) {
                 let i = -1, de = 0;
@@ -8060,6 +8583,6 @@ ${BLOCKS.map(([k, n, d]) => `<label class="pp-tog"><input type="checkbox" data-b
         setInterval(checar, 6 * 3600000);
     })('PACS Plus', 'https://raw.githubusercontent.com/Gaspar-Radio/pacs-plus/main/pacs-plus.user.js');
 
-    if (window.__PP_TEST__) window.__PP_TEST__.api = { eaPintar, eaTesteSet: (linhas, dia) => { eaLinhas = linhas; eaDia = dia; eaOk = true; eaEm = Date.now(); }, eaHoje, alMotivo, alEstado, alAtualizar, alTick, alRotulo, alGuarda, alPintarNovos, alGet: () => ({ arr: alArr, em: alEm, sig: alSig, falhas: alFalhas, prox: alProx, mudouEm: alMudouEm, novos: [...alNovos], mot: alMot }), alSet: o => { if ('uso' in o) alUso = o.uso; if ('em' in o) alEm = o.em; if ('prox' in o) alProx = o.prox; if ('falhas' in o) alFalhas = o.falhas; if ('mudouEm' in o) alMudouEm = o.mudouEm; }, crAplicar, crGrupoDoExame, regraDe, motivosDe, htmlFalta, FALTA_CATS, revMensagem, revSistema, contextoAtendimento, JUIZ_SEM, REV_VERSAO, residuoIA, resLista, resSalvar, resExcecaoAdd, resNuvemBaixar, resVigiar, resProposta, RES_KEY, RES_MOT_EXC, conferenciaRapida, crLista, crLimpar, crTick, CR_PADRAO, CR_KEY, quemLiberou, selosLista, clsPainel, lpSecMarcas, lpPickLista, lpmDeLinha, lpAbrirForm, lpTelaHtml, refsDoExame, meuUsuCodigo, lpTesteSet: (r, k, t) => { if (r) lpRows = r; if (k) lpMarcas = k; if (t !== undefined) lpTela = t; }, tgEnviar, tgServidor, chegMsg, chegProcessar, chegPrimeiro, flClassificar, flCabecalho, flMenu, flLimpar, flPagina, ocultarLinhasLista, lpPainel, lpResumir, flGet: () => ({ ex: flEx, sit: flSit, stat: flStat, pac: flPac }), flSet: (e, t) => { flEx = new Set(e || []); flSit = new Set(t || []); }, revJev, triagemAcesa, revisar, hiAtualizar, hiPares, hiSerPedir, hlSerPedir, hlPintarSeries, hlAplicarFiltro, refsServico, MOT_CAT, serIconesLista, serBuscar, serPedirGrupo, hlAbrir, histAcoes, pintarHistAcoes, hlPintarContagens, ppBalaoNum, radiantPronto, regrasLaudo, juntarAchados, chegCiclo, chegEstado, chegHist, chegJanelas, proximaJanela, iniciais, usCurto, chegTestePaciente, urgCiclo, urgProcessar, urgTick, urgEstado, urgSalvar, urgBanner, urgMsg, aplicarPrazosLista, naEscalaData, tcEhMeu, urgLer, get cfg() { return cfg; }, saveCfg, loadCfg: () => recarregarCfg(),
+    if (window.__PP_TEST__) window.__PP_TEST__.api = { eaPintar, eaTesteSet: (linhas, dia) => { eaLinhas = linhas; eaDia = dia; eaOk = true; eaEm = Date.now(); }, eaHoje, alMotivo, alEstado, alAtualizar, alTick, alRotulo, alGuarda, alPintarNovos, alGet: () => ({ arr: alArr, em: alEm, sig: alSig, falhas: alFalhas, prox: alProx, mudouEm: alMudouEm, novos: [...alNovos], mot: alMot }), alSet: o => { if ('uso' in o) alUso = o.uso; if ('em' in o) alEm = o.em; if ('prox' in o) alProx = o.prox; if ('falhas' in o) alFalhas = o.falhas; if ('mudouEm' in o) alMudouEm = o.mudouEm; }, crAplicar, crGrupoDoExame, regraDe, motivosDe, htmlFalta, FALTA_CATS, revMensagem, revSistema, contextoAtendimento, JUIZ_SEM, REV_VERSAO, residuoIA, resLista, resSalvar, resExcecaoAdd, resNuvemBaixar, resVigiar, resProposta, RES_KEY, RES_MOT_EXC, conferenciaRapida, crLista, crLimpar, crTick, CR_PADRAO, CR_KEY, quemLiberou, selosLista, clsPainel, lpSecMarcas, lpPickLista, lpmDeLinha, lpAbrirForm, lpTelaHtml, refsDoExame, meuUsuCodigo, lpTesteSet: (r, k, t) => { if (r) lpRows = r; if (k) lpMarcas = k; if (t !== undefined) lpTela = t; }, tgEnviar, tgServidor, chegMsg, chegProcessar, chegPrimeiro, flClassificar, flCabecalho, flMenu, flLimpar, flPagina, ocultarLinhasLista, lpPainel, lpResumir, flGet: () => ({ ex: flEx, sit: flSit, stat: flStat, pac: flPac }), flSet: (e, t) => { flEx = new Set(e || []); flSit = new Set(t || []); }, revJev, triagemAcesa, revisar, hiAtualizar, hiPares, hiSerPedir, hlSerPedir, hlPintarSeries, hlAplicarFiltro, refsServico, classificarTIRADS, classificarCarotidaSRU, MOT_CAT, serIconesLista, serBuscar, serPedirGrupo, hlAbrir, histAcoes, pintarHistAcoes, hlPintarContagens, ppBalaoNum, radiantPronto, regrasLaudo, juntarAchados, chegCiclo, chegEstado, chegHist, chegJanelas, proximaJanela, iniciais, usCurto, chegTestePaciente, urgCiclo, urgProcessar, urgTick, urgEstado, urgSalvar, urgBanner, urgMsg, aplicarPrazosLista, naEscalaData, tcEhMeu, urgLer, get cfg() { return cfg; }, saveCfg, loadCfg: () => recarregarCfg(),
         comBotoesLaudo, revCarbon, serLer, serVelho, serVis, serMem, revGemini, revArgon, rodarMaster, geminiNome, renderRevisao, hashTxt, revVigiar, conferenciaRapida, agendarConferencia, aplicarTrocas, achadoResolvido, conferirAplicadas, pendencias, achadosAtuais, chaveAchado, pedidoOpus, corrigirIA, enviarPedido, pedirCorrecao, revFable, cronometroLeve, slaFaixa, get revAtual() { return revAtual; }, set revAtual(v) { revAtual = v; } };
 })();
