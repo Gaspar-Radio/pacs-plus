@@ -23,13 +23,14 @@ function loadJsdom() {
 const { JSDOM } = loadJsdom();
 const SRC = fs.readFileSync(path.join(__dirname, '..', 'pacs-plus.user.js'), 'utf8');
 
-function carregar() {
+function carregar(cfgSalva) {
     const dom = new JSDOM('<!doctype html><html><body></body></html>', {
         url: 'https://pacs.ladi.org.br/exames',
         pretendToBeVisual: true,
         runScripts: 'outside-only'
     });
     const w = dom.window;
+    if (cfgSalva) w.localStorage.setItem('pacsplus_cfg_v1', JSON.stringify(cfgSalva));
     w.__PP_TEST__ = { semTimers: true };
     w.eval(SRC);
     return w.__PP_TEST__.api;
@@ -45,8 +46,8 @@ function baseTir(over) {
     }, over));
 }
 
-test('versão 1.73.0 cita as duas regras', () => {
-    assert.match(SRC, /@version\s+1\.73\.0/);
+test('versão 1.73.1 cita as duas regras', () => {
+    assert.match(SRC, /@version\s+1\.73\.1/);
     assert.match(SRC, /classificarTIRADS/);
     assert.match(SRC, /classificarCarotidaSRU/);
     assert.match(SRC, /confTiradsSru/);
@@ -83,11 +84,11 @@ test('TI-RADS: não determinado e espongiforme seguem o White Paper', () => {
     assert.equal(esp.pontos, 0);
     assert.equal(esp.categoria, 'TR1');
     assert.equal(esp.conduta, 'nenhuma');
-    assert.deepEqual(tipos(esp), []);
+    assert.deepEqual(tipos(esp), ['espongiforme']);
 });
 
 test('TI-RADS: 1 ponto não recebe nível ACR', () => {
-    const r = api.classificarTIRADS({ composicao: 'mista', ecogenicidade: 'anecoica', forma: 'largo', margem: 'lisa', focos: ['nenhum'], categoriaCitada: 'TR5', condutaCitada: 'paaf', diametroCm: 3 });
+    const r = api.classificarTIRADS({ composicao: 'cistica', ecogenicidade: 'anecoica', forma: 'largo', margem: 'lisa', focos: ['macro'], categoriaCitada: 'TR5', condutaCitada: 'paaf', diametroCm: 3 });
     assert.equal(r.pontos, 1);
     assert.equal(r.categoria, null);
     assert.equal(r.indefinido, true);
@@ -192,7 +193,7 @@ test('SRU: placa e estreitamento ausentes não são cobrados; explícitos mudam 
     assert.equal(c({ vps: 180, placa: null, grauCitado: 's50_69' }).grau, 's50_69');
     assert.deepEqual(tipos(c({ vps: 180, placa: null, grauCitado: 's50_69' })), []);
     assert.equal(c({ vps: 180, placa: false, grauCitado: 's50_69' }).grau, null);
-    assert.ok(tipos(c({ vps: 180, placa: false, grauCitado: 's50_69' })).includes('grau'));
+    assert.ok(tipos(c({ vps: 180, placa: false, grauCitado: 's50_69' })).includes('grau_sem_placa'));
     assert.equal(c({ vps: 250, placa: true, estreitamento: null, grauCitado: 'ge70' }).grau, 'ge70');
     assert.deepEqual(tipos(c({ vps: 250, placa: true, estreitamento: null, grauCitado: 'ge70' })), []);
     assert.equal(c({ vps: 250, placa: true, estreitamento: false, grauCitado: 'ge70' }).grau, null);
@@ -259,7 +260,9 @@ test('com a flag ligada a regra aponta a divergência e não reescreve', () => {
         const paafCedo = 'Nódulo misto, hipoecoico, mais largo que alto, margens lisas, sem focos ecogênicos, medindo 2,4 cm. ACR TI-RADS TR3. PAAF indicada.\nImpressão: TR3.';
         assert.ok(soNovas('Ultrassonografia de tireoide', paafCedo).some(x => x.regra === 'tirads:conduta'));
         const esp = 'Nódulo espongiforme, hipoecoico, mais alto que largo, focos puntiformes, medindo 2,0 cm. ACR TI-RADS TR1. Sem indicação de PAAF e sem seguimento.\nImpressão: TR1.';
-        assert.deepEqual(soNovas('Ultrassonografia de tireoide', esp), []);
+        const espAch = soNovas('Ultrassonografia de tireoide', esp);
+        assert.ok(espAch.some(x => x.regra === 'tirads:espongiforme' && x.gravidade === 'atencao'));
+        assert.ok(espAch.every(x => x.regra !== 'tirads:categoria'));
         const espErr = 'Nódulo espongiforme, hipoecoico, mais alto que largo, focos puntiformes, medindo 2,0 cm. ACR TI-RADS TR5.\nImpressão: TR5.';
         assert.ok(soNovas('Ultrassonografia de tireoide', espErr).some(x => x.regra === 'tirads:categoria'));
         const chec = 'Doppler de carótidas. Carótida interna: placa visível, VPS 180 cm/s, razão ACI/ACC 4,5. Estenose de 50 a 69%.\nImpressão: estenose de 50 a 69%.';
@@ -284,4 +287,116 @@ test('com a flag ligada a regra aponta a divergência e não reescreve', () => {
 test('desligar a flag de novo tira a conferência', () => {
     assert.equal(api.cfg.blocks.confTiradsSru, false);
     assert.deepEqual(soNovas('Ultrassonografia de tireoide', TIREOIDE_DIVERGE), []);
+});
+
+test('ajustes 1 a 5: negação não vira achado grave', () => {
+    api.cfg.blocks.confTiradsSru = true;
+    try {
+        const base = (miolo) => `Nódulo ${miolo} ACR TI-RADS TR4.\nImpressão: TR4.`;
+        const nada = (miolo) => assert.deepEqual(soNovas('Ultrassonografia de tireoide', base(miolo)), [], miolo);
+        nada('sólido, hipoecoico, não mais alto que largo, margens lisas, sem focos ecogênicos, medindo 1,2 cm.');
+        nada('sólido, hipoecoico, não é mais alto que largo, margens lisas, sem focos ecogênicos, medindo 1,2 cm.');
+        nada('sólido, hipoecoico, mais largo que alto, sem extensão extratireoidiana, margens lisas, sem focos ecogênicos, medindo 1,2 cm.');
+        nada('sólido, hipoecoico, mais largo que alto, margens lisas, sem microcalcificações, medindo 1,2 cm.');
+        nada('sólido, hipoecoico, mais largo que alto, margens lisas, sem macrocalcificações, medindo 1,2 cm.');
+        nada('sólido, hipoecoico, mais largo que alto, margens lisas, sem calcificações periféricas, medindo 1,2 cm.');
+        nada('não espongiforme, sólido, hipoecoico, mais largo que alto, margens lisas, sem focos ecogênicos, medindo 1,2 cm.');
+        assert.deepEqual(soNovas('Ultrassonografia de tireoide', 'Nódulo sólido, não hipoecoico, isoecoico, mais largo que alto, margens lisas, sem focos ecogênicos, medindo 1,2 cm. ACR TI-RADS TR3.\nImpressão: TR3.'), []);
+        const tr1 = 'Nódulo cístico, anecoico, mais largo que alto, margens lisas, sem focos ecogênicos, medindo 2,0 cm. ACR TI-RADS TR1. PAAF não está indicada. Sem necessidade de seguimento.\nImpressão: TR1.';
+        assert.deepEqual(soNovas('Ultrassonografia de tireoide', tr1), []);
+        const dispensa = 'Nódulo cístico, anecoico, mais largo que alto, margens lisas, sem focos ecogênicos, medindo 2,0 cm. ACR TI-RADS TR1. Não há necessidade de PAAF. Dispensa seguimento.\nImpressão: TR1.';
+        assert.deepEqual(soNovas('Ultrassonografia de tireoide', dispensa), []);
+        const conduta = soNovas('Ultrassonografia de tireoide', 'Nódulo misto, hipoecoico, mais largo que alto, margens lisas, sem focos ecogênicos, medindo 2,4 cm. ACR TI-RADS TR3. PAAF indicada.\nImpressão: TR3.');
+        assert.ok(conduta.some(x => x.regra === 'tirads:conduta' && x.gravidade === 'atencao'));
+        assert.ok(conduta.every(x => x.gravidade !== 'grave'));
+    } finally {
+        api.cfg.blocks.confTiradsSru = false;
+    }
+});
+
+test('ajuste 3: negação na carótida não vira oclusão nem placa', () => {
+    api.cfg.blocks.confTiradsSru = true;
+    try {
+        const semOcl = 'Doppler de carótidas. Carótida interna: placa visível, sem oclusão, VPS 180 cm/s. Estenose de 50 a 69%.\nImpressão: estenose de 50 a 69%.';
+        assert.deepEqual(soNovas('Doppler de carótidas', semOcl), []);
+        const semSinais = 'Doppler de carótidas. Carótida interna: placa visível, sem sinais de oclusão e sem sinais de suboclusão, VPS 180 cm/s. Estenose de 50 a 69%.\nImpressão: estenose de 50 a 69%.';
+        assert.deepEqual(soNovas('Doppler de carótidas', semSinais), []);
+        const semPlaca = 'Doppler de carótidas. Carótida interna: não há placas, VPS 100 cm/s. Sem estenose.\nImpressão: sem estenose.';
+        assert.deepEqual(soNovas('Doppler de carótidas', semPlaca), []);
+        const naoObs = 'Doppler de carótidas. Carótida interna: não foram observadas placas, VPS 100 cm/s. Sem estenose.\nImpressão: sem estenose.';
+        assert.deepEqual(soNovas('Doppler de carótidas', naoObs), []);
+    } finally {
+        api.cfg.blocks.confTiradsSru = false;
+    }
+});
+
+test('ajuste 4: um nódulo não herda a medida do lobo', () => {
+    api.cfg.blocks.confTiradsSru = true;
+    try {
+        const laudo = 'Ultrassonografia da tireoide. Lobo direito medindo 5,0 x 2,0 x 1,8 cm e lobo esquerdo medindo 4,8 x 1,6 x 1,5 cm. Parênquima homogêneo, ecogenicidade habitual, contornos regulares. Nódulo sólido, hipoecoico, mais largo que alto, margens lisas, sem focos ecogênicos, medindo 1,2 cm. ACR TI-RADS TR4. Seguimento.\nImpressão: nódulo TR4, seguimento.';
+        assert.deepEqual(soNovas('Ultrassonografia de tireoide', laudo), []);
+        const mm = 'Ultrassonografia da tireoide. Lobo direito medindo 50 x 20 x 18 mm. Nódulo sólido, hipoecoico, mais largo que alto, margens lisas, sem focos ecogênicos, medindo 12 mm. ACR TI-RADS TR4. Seguimento.\nImpressão: TR4.';
+        assert.deepEqual(soNovas('Ultrassonografia de tireoide', mm), []);
+    } finally {
+        api.cfg.blocks.confTiradsSru = false;
+    }
+});
+
+test('ajustes 6, 8 e 13: misto, EU-TIRADS e halo', () => {
+    api.cfg.blocks.confTiradsSru = true;
+    try {
+        const areas = 'Nódulo sólido com áreas císticas, isoecoico, mais largo que alto, margens lisas, sem focos ecogênicos, medindo 1,2 cm. ACR TI-RADS TR2.\nImpressão: TR2.';
+        assert.deepEqual(soNovas('Ultrassonografia de tireoide', areas), []);
+        const comp = 'Nódulo cístico com componente sólido, isoecoico, mais largo que alto, margens lisas, sem focos ecogênicos, medindo 1,2 cm. ACR TI-RADS TR2.\nImpressão: TR2.';
+        assert.deepEqual(soNovas('Ultrassonografia de tireoide', comp), []);
+        const eu = 'Nódulo sólido, hipoecoico, mais largo que alto, margens lisas, sem focos ecogênicos, medindo 1,2 cm. EU-TIRADS 2.\nImpressão: EU-TIRADS 2.';
+        assert.deepEqual(soNovas('Ultrassonografia de tireoide', eu), []);
+        const kwak = 'Nódulo sólido, hipoecoico, mais largo que alto, margens lisas, sem focos ecogênicos, medindo 1,2 cm. K-TIRADS 4.\nImpressão: Kwak TI-RADS 3.';
+        assert.deepEqual(soNovas('Ultrassonografia de tireoide', kwak), []);
+        const halo = 'Nódulo sólido, isoecoico, com halo hipoecoico, mais largo que alto, margens lisas, sem focos ecogênicos, medindo 1,2 cm. ACR TI-RADS TR3.\nImpressão: TR3.';
+        assert.deepEqual(soNovas('Ultrassonografia de tireoide', halo), []);
+    } finally {
+        api.cfg.blocks.confTiradsSru = false;
+    }
+});
+
+test('ajustes 7 e 10: lados da carótida e sem placa em atenção', () => {
+    api.cfg.blocks.confTiradsSru = true;
+    try {
+        const lados = 'Doppler de carótidas. À direita, ACI com placa visível, VPS 180 cm/s. Estenose de 50 a 69% à direita. À esquerda, ACI sem placa, VPS 90 cm/s. Sem estenose à esquerda.\nImpressão: direita 50 a 69%. Esquerda sem estenose.';
+        assert.deepEqual(soNovas('Doppler de carótidas', lados), []);
+        const misturado = 'Doppler de carótidas. Direita com VPS 180 cm/s e placa, esquerda com VPS 90 cm/s sem placa. Estenose de 50 a 69%.\nImpressão: estenose de 50 a 69%.';
+        assert.deepEqual(soNovas('Doppler de carótidas', misturado), []);
+        const acc = 'Doppler de carótidas. ACC: VPS 90 cm/s. Carótida interna: placa visível, VPS 180 cm/s, VDF 50 cm/s, razão ACI/ACC 2,0. Estenose de 50 a 69%.\nImpressão: estenose de 50 a 69%.';
+        assert.deepEqual(soNovas('Doppler de carótidas', acc), []);
+        const semPlaca = soNovas('Doppler de carótidas', 'Doppler de carótidas. Carótida interna: sem placa, VPS 180 cm/s. Estenose de 50 a 69%.\nImpressão: estenose de 50 a 69%.');
+        assert.ok(semPlaca.some(x => x.regra === 'sru:grau' && x.gravidade === 'atencao'));
+        assert.ok(semPlaca.every(x => x.gravidade !== 'grave'));
+    } finally {
+        api.cfg.blocks.confTiradsSru = false;
+    }
+});
+
+test('ajuste 12: cauda de cometa ambígua não fecha os pontos', () => {
+    api.cfg.blocks.confTiradsSru = true;
+    try {
+        const amb = 'Nódulo sólido, hipoecoico, mais largo que alto, margens lisas, com cauda de cometa, medindo 1,2 cm. ACR TI-RADS TR5.\nImpressão: TR5.';
+        assert.deepEqual(soNovas('Ultrassonografia de tireoide', amb), []);
+        const grande = soNovas('Ultrassonografia de tireoide', 'Nódulo sólido, hipoecoico, mais largo que alto, margens lisas, cauda de cometa grande, medindo 1,2 cm. ACR TI-RADS TR5.\nImpressão: TR5.');
+        assert.ok(grande.some(x => x.regra === 'tirads:categoria' && x.gravidade === 'grave'));
+    } finally {
+        api.cfg.blocks.confTiradsSru = false;
+    }
+});
+
+test('ajuste 14: categorias na tela e configuração salva sem a chave nova', () => {
+    const cls = api.motivosDe({ categoria: 'classificacao', regra: 'tirads:categoria', fontes: ['regra'] });
+    const med = api.motivosDe({ categoria: 'medidas', regra: 'sru:grau', fontes: ['regra'] });
+    assert.ok(cls.includes('classificação está correta'));
+    assert.ok(med.includes('medida é de outra estrutura'));
+    const antigo = carregar({ master: true, blocks: { historico: false, revisaoIA: true } });
+    assert.equal(antigo.cfg.blocks.confTiradsSru, false);
+    assert.equal(antigo.cfg.blocks.historico, false);
+    assert.equal(antigo.cfg.blocks.revisaoIA, true);
+    assert.equal(antigo.cfg.master, true);
 });

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PACS LADI - Plus (visual, pesquisa e calculadoras)
 // @namespace    http://tampermonkey.net/
-// @version      1.73.0
+// @version      1.73.1
 // @description  Substitui o Stylus, o “AM2 - Otimizar textos e colunas” e o “AM2 - Recolher painel de série única” por ajustes liga/desliga que localizam colunas e campos pelo NOME (não pela posição), + pesquisa rápida (Radiopaedia, e-Anatomy, Radiology Assistant…), links rápidos, calculadoras radiológicas, monitor de TC urgente e aviso de chegada do 1º paciente de US (ntfy).
 // @author       Dr. Gabriel Gaspar
 // @match        *://pacs.ladi.org.br/*
@@ -12,6 +12,7 @@
 // ==/UserScript==
 
 // CHANGELOG
+// 1.73.1 — leitura do laudo: negação (sem/não/ausência de/nem), recorte do nódulo e VPS só da ACI. Flag continua desligada.
 // 1.73.0 — classificarTIRADS (ACR TI-RADS 2017) e classificarCarotidaSRU (consenso SRU 2003).
 // Flag confTiradsSru desligada por padrão. A regra aponta divergência entre a categoria ou o grau citados e os dados; não reescreve o laudo; medida não informada não é cobrada.
 
@@ -3095,7 +3096,6 @@ html[data-pp-viewer] #pp-urg { bottom: 40px; }`;
         return out;
     }
     // =====================================================================
-    // =====================================================================
     // v1.73 — ACR TI-RADS 2017 e consenso SRU 2003 (flag confTiradsSru, desligada por padrão)
     // Funções puras: somam a tabela e devolvem categoria/grau + conduta. A conferência no laudo
     // só roda com a flag ligada, aponta divergência e NÃO põe fix (não reescreve o laudo).
@@ -3237,6 +3237,14 @@ html[data-pp-viewer] #pp-urg { bottom: 40px; }`;
         const citada = normTR(a.categoriaCitada);
         const citadaC = normConduta(a.condutaCitada);
         const div = [];
+        if (comp === 'espongiforme') {
+            const riscos = [];
+            if (tokForma(a.forma) === 'alto') riscos.push('mais alto que largo');
+            if (tokMargem(a.margem) === 'extratireoidiana') riscos.push('extensão extratireoidiana');
+            if (tokEco(a.ecogenicidade) === 'muitoHipo') riscos.push('muito hipoecoico');
+            if ([].concat(a.focos || []).some(f => /puntiform|micro/i.test(norm(String(f))))) riscos.push('foco puntiforme');
+            if (riscos.length) div.push({ tipo: 'espongiforme', msg: `ACR TI-RADS: nódulo espongiforme com descritor de alto risco (${riscos.join(', ')}). O White Paper não soma os outros pontos, mas o termo só vale se mais de 50% forem pequenos espaços císticos. Conferir o descritor.` });
+        }
         if (citada) {
             if (indefinido && (citada === 'TR3' || citada === 'TR4' || citada === 'TR5')) div.push({ tipo: 'categoria', msg: 'ACR TI-RADS: a soma é 1 ponto, que não é nível do ACR (o White Paper não atribui TR a 1 ponto; TR1 e TR2 não têm PAAF). O laudo cita ' + citada + '.' });
             else if (catUnica && citada !== catUnica) div.push({ tipo: 'categoria', msg: `ACR TI-RADS: os descritores somam ${min} ponto${min === 1 ? '' : 's'} (${catUnica}). O laudo cita ${citada}.` });
@@ -3253,7 +3261,7 @@ html[data-pp-viewer] #pp-urg { bottom: 40px; }`;
                 div.push({ tipo: 'conduta', msg: `ACR TI-RADS ${quem}${tam}: a conduta da tabela é ${TXT_COND[conduta]}${limTxt}. O laudo indica ${negaPaaf ? 'que não há PAAF' : TXT_COND[citadaC]}.${extra}` });
             }
         }
-        const anos = catUnica && TIRADS_CORTE[catUnica] ? TIRADS_CORTE[catUnica].anos : (indefinido ? null : null);
+        const anos = catUnica && TIRADS_CORTE[catUnica] ? TIRADS_CORTE[catUnica].anos : null;
         let condutaTexto = '';
         if (indefinido) condutaTexto = '1 ponto não é nível ACR. TR1 e TR2, os vizinhos, não têm PAAF nem seguimento.';
         else if (catUnica === 'TR1' || catUnica === 'TR2') condutaTexto = 'Sem PAAF e sem seguimento.';
@@ -3339,6 +3347,8 @@ html[data-pp-viewer] #pp-urg { bottom: 40px; }`;
         }
         if (ocl && vps != null && vps > 0 && citado === 'oclusao') {
             div.push({ tipo: 'grau', msg: `SRU 2003: oclusão exige ausência de luz e de fluxo. Há VPS de ${fmtLivre(vps)} cm/s, incompatível com oclusão.` });
+        } else if (citado && placa === false && vps != null && vps >= 125 && grau == null) {
+            div.push({ tipo: 'grau_sem_placa', msg: `SRU 2003: VPS ${fmtLivre(vps)} cm/s com placa ausente não recebe grau no consenso (a tabela exige placa a partir de 125 cm/s). O laudo cita ${GRAU_TXT[citado]}.` });
         } else if (citado && !citadoCompativel(grau, citado, vps, placa)) {
             let msg;
             if (grau === 'suboclusao') msg = `SRU 2003: luz muito estreita ao Doppler colorido é suboclusão (a VPS é variável e não reclassifica). O laudo cita ${GRAU_TXT[citado]}.`;
@@ -3352,70 +3362,117 @@ html[data-pp-viewer] #pp-urg { bottom: 40px; }`;
         }
         return { fonte: 'SRU 2003', grau, grauTexto: GRAU_TXT[grau] || '', criterio, checagem, divergencias: div };
     }
-    function pedacosPor(t, reSrc) {
+    function negadoAntes(texto, indice) {
+        const antes = texto.slice(0, indice);
+        const corte = Math.max(antes.lastIndexOf('.'), antes.lastIndexOf(';'), antes.lastIndexOf('\n'), antes.lastIndexOf('!'), antes.lastIndexOf('?'), antes.lastIndexOf(','));
+        const oracao = antes.slice(corte + 1);
+        const janela = oracao.slice(Math.max(0, oracao.length - 30));
+        return /(?:^|\s|\(|,)(?:sem|n[ãa]o|aus[êe]ncia de|nem)\b/i.test(janela);
+    }
+    function matchNaoNegado(texto, re) {
+        const g = new RegExp(re.source, 'gi');
+        let m;
+        while ((m = g.exec(texto))) {
+            if (!negadoAntes(texto, m.index)) return m;
+            if (!m[0]) g.lastIndex++;
+        }
+        return null;
+    }
+    function idxsDe(t, reSrc) {
         const r = new RegExp(reSrc, 'gi'), idxs = [];
         let m;
         while ((m = r.exec(t))) { idxs.push(m.index); if (!m[0]) r.lastIndex++; }
-        if (idxs.length <= 1) return [{ idx: idxs[0] || 0, txt: t }];
-        return idxs.map((i, n) => ({ idx: i, txt: t.slice(i, n + 1 < idxs.length ? idxs[n + 1] : t.length) }));
+        return idxs;
+    }
+    function fimTrecho(t, inicio, fimMax) {
+        const rest = t.slice(inicio, fimMax);
+        const cortes = [];
+        const imp = rest.search(/\b(?:impress[aã]o|conclus[aã]o)\b/i);
+        if (imp > 0) cortes.push(imp);
+        const blank = rest.search(/\n\s*\n/);
+        if (blank > 0) cortes.push(blank);
+        const sec = rest.slice(1).search(/(?:^|[.\n])\s*(?:(?:o|a|os|as)\s+)?(?:par[êe]nquima|lobos?|istmo|gl[âa]ndula|doppler|linfonodo)/i);
+        if (sec > 0) cortes.push(sec + 1);
+        const fim = cortes.length ? Math.min.apply(null, cortes) : rest.length;
+        return inicio + fim;
     }
     function lerComposicao(t) {
-        if (/espongiforme/i.test(t)) return 'espongiforme';
-        if (/composi[çc][ãa]o[^.\n]{0,40}(?:indeterminad|n[ãa]o determin)/i.test(t)) return 'indeterminada';
-        if (/misto|s[óo]lido\s*[-–]?\s*c[ií]stic|c[ií]stic[oa]\s+e\s+s[óo]lid|s[óo]lid[oa]\s+e\s+c[ií]stic|parcialmente c[ií]stic|predominantemente s[óo]lid|predominantemente c[ií]stic/i.test(t)) return 'mista';
-        if (/quase (?:totalmente |toda |todo )?c[ií]stic|(?<![-\w])c[ií]stic[oa]/i.test(t)) return 'cistica';
-        if (/quase (?:totalmente |todo |toda )?s[óo]lid|(?<![-\w])s[óo]lid[oa]/i.test(t)) return 'solida';
+        if (matchNaoNegado(t, /espongiforme/i)) return 'espongiforme';
+        if (matchNaoNegado(t, /composi[çc][ãa]o[^.\n]{0,40}(?:indeterminad|n[ãa]o determin)/i)) return 'indeterminada';
+        if (matchNaoNegado(t, /misto|s[óo]lido\s*[-–]?\s*c[ií]stic|c[ií]stic[oa]\s+e\s+s[óo]lid|s[óo]lid[oa]\s+e\s+c[ií]stic|parcialmente c[ií]stic|predominantemente s[óo]lid|predominantemente c[ií]stic|[áa]reas c[ií]stic|componente c[ií]stic|degenera[çc][ãa]o c[ií]stic|cisto com componente s[óo]lid|s[óo]lid[oa]\s+com\b[^.\n]{0,40}c[ií]stic/i)) return 'mista';
+        const sol = matchNaoNegado(t, /quase (?:totalmente |todo |toda )?s[óo]lid|(?<![-\w])s[óo]lid[oa]/i);
+        const cis = matchNaoNegado(t, /quase (?:totalmente |toda |todo )?c[ií]stic|(?<![-\w])c[ií]stic[oa]/i);
+        if (sol && cis) return 'mista';
+        if (cis && !sol) return 'cistica';
+        if (sol) return 'solida';
         return null;
     }
     function lerEco(t) {
-        if (/ecogenicidade[^.\n]{0,40}(?:indeterminad|n[ãa]o determin)/i.test(t)) return 'indeterminada';
-        if (/muito hipoeco|marcadamente hipoeco/i.test(t)) return 'muitoHipo';
-        if (/hipoeco/i.test(t)) return 'hipo';
-        if (/isoeco|hipereco/i.test(t)) return 'isoHiper';
-        if (/anecoic/i.test(t)) return 'anecoica';
+        const s = t.replace(/halo\s+hipoeco\w*/gi, ' ');
+        if (matchNaoNegado(s, /ecogenicidade[^.\n]{0,40}(?:indeterminad|n[ãa]o determin)/i)) return 'indeterminada';
+        if (matchNaoNegado(s, /muito hipoeco|marcadamente hipoeco/i)) return 'muitoHipo';
+        if (matchNaoNegado(s, /hipoeco/i)) return 'hipo';
+        if (matchNaoNegado(s, /isoeco|hipereco/i)) return 'isoHiper';
+        if (matchNaoNegado(s, /anecoic/i)) return 'anecoica';
         return null;
     }
     function lerForma(t) {
-        if (/mais alto que largo/i.test(t)) return 'alto';
-        if (/mais largo que alto|n[ãa]o mais alto que largo/i.test(t)) return 'largo';
+        if (matchNaoNegado(t, /n[ãa]o(?:\s+[eé])?\s+mais alto que largo|mais largo que alto/i)) return 'largo';
+        if (matchNaoNegado(t, /mais alto que largo/i)) return 'alto';
         return null;
     }
     function lerMargem(t) {
-        if (/extratireoid/i.test(t)) return 'extratireoidiana';
-        if (/margem[^.\n]{0,40}(?:indeterminad|n[ãa]o determin)/i.test(t)) return 'indeterminada';
-        if (/lobulad|irregular/i.test(t)) return 'lobulada';
-        if (/mal definid/i.test(t)) return 'malDefinida';
-        if (/margens? lis|contornos? lis|(?<!ir)regular/i.test(t)) return 'lisa';
+        if (matchNaoNegado(t, /extratireoid/i)) return 'extratireoidiana';
+        if (matchNaoNegado(t, /margem[^.\n]{0,40}(?:indeterminad|n[ãa]o determin)/i)) return 'indeterminada';
+        if (matchNaoNegado(t, /lobulad|irregular/i)) return 'lobulada';
+        if (matchNaoNegado(t, /mal definid/i)) return 'malDefinida';
+        if (matchNaoNegado(t, /margens? lis|contornos? lis|(?<!ir)regular/i)) return 'lisa';
         return null;
     }
     function lerFocos(t) {
         const f = [];
-        if (/macrocalcific/i.test(t)) f.push('macro');
-        if (/calcifica[çc][ãa]o perif|calcifica[çc][õo]es perif|em anel/i.test(t)) f.push('periferica');
-        if (/puntiforme|microcalcific/i.test(t)) f.push('puntiforme');
-        if (/cauda de cometa/i.test(t)) f.push('caudaCometa');
-        if (/sem focos|sem calcifica|nenhum foco|aus[êe]ncia de (?:focos|calcifica)/i.test(t)) f.push('nenhum');
-        if (!f.length) return null;
-        const pos = f.filter(x => x !== 'nenhum' && x !== 'caudaCometa');
-        return pos.length ? f.filter(x => x !== 'nenhum') : f;
+        const add = (re, nome) => { if (matchNaoNegado(t, re)) f.push(nome); };
+        add(/macrocalcific/i, 'macro');
+        add(/calcifica[çc][ãa]o perif|calcifica[çc][õo]es perif|em anel/i, 'periferica');
+        add(/puntiforme|microcalcific/i, 'puntiforme');
+        const cauda = matchNaoNegado(t, /cauda de cometa/i);
+        if (cauda) {
+            const ctx = t.slice(Math.max(0, cauda.index - 24), cauda.index + cauda[0].length + 48);
+            if (/grande|>\s*1\s*mm|componente c[ií]stic|em (?:cisto|[áa]rea c[ií]stic)|c[ií]stic/i.test(ctx)) f.push('caudaCometa');
+            else f.push('caudaIndefinida');
+        }
+        if (/(?:sem|aus[êe]ncia de|nenhum)\s+(?:foco|focos|calcifica)/i.test(t) && !/(?:sem|aus[êe]ncia de)\s+(?:micro|macro|puntiform|perif)/i.test(t)) f.push('nenhum');
+        const pos = f.filter(x => x !== 'nenhum' && x !== 'caudaCometa' && x !== 'caudaIndefinida');
+        if (pos.length) return pos;
+        if (f.indexOf('caudaIndefinida') >= 0 && f.indexOf('nenhum') < 0 && f.indexOf('caudaCometa') < 0) return null;
+        if (f.indexOf('nenhum') >= 0 || f.indexOf('caudaCometa') >= 0) return f.filter(x => x !== 'caudaIndefinida');
+        return null;
     }
-    function maiorCm(t) {
-        const re = /(\d+(?:[.,]\d+)?)(?:\s*[x×]\s*(\d+(?:[.,]\d+)?))?(?:\s*[x×]\s*(\d+(?:[.,]\d+)?))?\s*(cm|mm)\b(?![³²3/])/gi;
+    function maiorCmNodulo(t) {
+        const re = /(?:medindo|mede|medidas?)\s+(?:de\s+)?(\d+(?:[.,]\d+)?)(?:\s*[x×]\s*(\d+(?:[.,]\d+)?))?(?:\s*[x×]\s*(\d+(?:[.,]\d+)?))?\s*(cm|mm)\b(?![³²3/])/gi;
         let m, max = null;
         while ((m = re.exec(t))) {
+            if (negadoAntes(t, m.index)) continue;
             const f = m[4].toLowerCase() === 'mm' ? 0.1 : 1;
             [m[1], m[2], m[3]].forEach(x => { if (x == null) return; const d = num(x) * f; if (Number.isFinite(d) && (max == null || d > max)) max = d; });
         }
         return max;
     }
     function citarTR(t) {
-        const m = String(t).match(/(?:TI-?\s*RADS|TIRADS)\s*(?:categoria\s*)?(?:TR\s*)?([1-5])\b|\bTR\s*([1-5])\b/i);
-        return m ? 'TR' + (m[1] || m[2]) : null;
+        const re = /(?:\b(EU|Kwak|K)\s*-?\s*)?(?:TI-?\s*RADS|TIRADS)\s*(?:categoria\s*)?(?:TR\s*)?([1-5])\b|\bTR\s*([1-5])\b/gi;
+        let m;
+        while ((m = re.exec(t))) {
+            if (m[1]) continue;
+            if (negadoAntes(t, m.index)) continue;
+            const n = m[2] || m[3];
+            if (n) return 'TR' + n;
+        }
+        return null;
     }
     function lerConduta(t) {
-        const semPaaf = /sem (?:indica[çc][ãa]o de )?(?:PAAF|pun[çc][ãa]o|bi[óo]psia)|(?:PAAF|pun[çc][ãa]o|bi[óo]psia) n[ãa]o indicad|n[ãa]o (?:h[áa] |tem )?indica[çc][ãa]o de (?:PAAF|pun[çc][ãa]o|bi[óo]psia)/i.test(t);
-        const comPaaf = !semPaaf && /(?:indicad[ao]s?|recomendada?s?|realizar|propor)[^.\n]{0,50}(?:PAAF|pun[çc][ãa]o|bi[óo]psia)|(?:PAAF|pun[çc][ãa]o aspirativa|bi[óo]psia)[^.\n]{0,50}(?:indicad|recomend|deve ser|a realizar)/i.test(t);
-        const semSeg = /sem seguimento|sem controle ultrassonogr|n[ãa]o (?:requer|necessita de?) seguimento/i.test(t);
+        const semPaaf = /sem (?:necessidade de |indica[çc][ãa]o de )?(?:PAAF|pun[çc][ãa]o|bi[óo]psia)|(?:PAAF|pun[çc][ãa]o|bi[óo]psia)[^.\n]{0,40}n[ãa]o(?:\s+\S+){0,4}\s*indicad|n[ãa]o (?:h[áa] |tem )?(?:necessidade|indica[çc][ãa]o) de (?:PAAF|pun[çc][ãa]o|bi[óo]psia)|dispensa(?:r)? (?:a )?(?:PAAF|pun[çc][ãa]o|bi[óo]psia)/i.test(t);
+        const comPaaf = !semPaaf && /(?:indicad[ao]s?|recomendada?s?|realizar|propor)\s+(?:a\s+|o\s+)?(?:PAAF|pun[çc][ãa]o|bi[óo]psia)|(?:PAAF|pun[çc][ãa]o aspirativa|bi[óo]psia)\s+(?:indicad|recomendad|deve ser realizada|a realizar)/i.test(t);
+        const semSeg = /sem (?:necessidade de )?seguimento|sem controle ultrassonogr|dispensa(?:r)? seguimento|n[ãa]o (?:h[áa] |requer |necessita de? |tem )?(?:necessidade de )?seguimento/i.test(t);
         const comSeg = !semSeg && /seguimento|controle ultrassonogr[áa]fico/i.test(t);
         if (comPaaf) return 'paaf';
         if (comSeg) return 'seguimento';
@@ -3424,85 +3481,126 @@ html[data-pp-viewer] #pp-urg { bottom: 40px; }`;
         return null;
     }
     function lerVps(t) {
-        let m = t.match(/(?:VPS|PSV)\s*(?:da\s+|de\s+)?(?:ACI|car[óo]tida interna)\s*(?:de\s*)?(\d+(?:[.,]\d+)?)/i);
-        if (m) return num(m[1]);
-        m = t.match(/pico sist[óo]lico(?:\s+da\s+(?:ACI|car[óo]tida interna))?\s*(?:de\s*)?(\d+(?:[.,]\d+)?)/i);
-        if (m) return num(m[1]);
-        m = t.match(/(?:VPS|PSV)(?!\s*(?:da\s+|de\s+)?ACC)\s*(?:de\s*)?(\d+(?:[.,]\d+)?)/i);
-        return m ? num(m[1]) : null;
+        const res = [
+            /(?:VPS|PSV|pico sist[óo]lico)\s*(?:da\s+|de\s+)?(?:ACI|car[óo]tida interna)\s*(?:de\s*)?(\d+(?:[.,]\d+)?)/i,
+            /(?:ACI|car[óo]tida interna)[^.\n]{0,80}?(?:VPS|PSV|pico sist[óo]lico)\s*(?:de\s*)?(\d+(?:[.,]\d+)?)/i,
+            /(?:VPS|PSV)\s*(?:de\s*)?(\d+(?:[.,]\d+)?)[^.\n]{0,30}?(?:ACI|\binterna\b)/i
+        ];
+        for (let i = 0; i < res.length; i++) {
+            const g = new RegExp(res[i].source, 'gi');
+            let m;
+            while ((m = g.exec(t))) {
+                if (/\b(?:ACC|ACE|externa)\b/i.test(m[0]) && !/\b(?:ACI|interna)\b/i.test(m[0])) continue;
+                if (negadoAntes(t, m.index)) continue;
+                return num(m[1]);
+            }
+        }
+        return null;
     }
     function lerVdf(t) {
-        const m = t.match(/(?:VDF|EDV)(?:\s+da\s+ACI)?\s*(?:de\s*)?(\d+(?:[.,]\d+)?)/i) || t.match(/diast[óo]lica final\s*(?:de\s*)?(\d+(?:[.,]\d+)?)/i);
-        return m ? num(m[1]) : null;
+        const g = /(?:VDF|EDV|diast[óo]lica final)(?:\s+da\s+(?:ACI|car[óo]tida interna))?\s*(?:de\s*)?(\d+(?:[.,]\d+)?)/gi;
+        let m;
+        while ((m = g.exec(t))) {
+            if (negadoAntes(t, m.index)) continue;
+            const antes = t.slice(Math.max(0, m.index - 24), m.index);
+            if (/\b(?:ACC|ACE|externa)\b/i.test(antes) && !/\b(?:ACI|interna)\b/i.test(antes)) continue;
+            return num(m[1]);
+        }
+        return null;
     }
     function lerRazao(t) {
-        const m = t.match(/raz[ãa]o(?:\s*(?:ACI\s*\/\s*ACC|VPS))?\s*(?:de\s*|=\s*)?(\d+(?:[.,]\d+)?)/i);
+        const m = matchNaoNegado(t, /raz[ãa]o(?:\s*(?:ACI\s*\/\s*ACC|VPS))?\s*(?:de\s*|=\s*)?(\d+(?:[.,]\d+)?)/i);
         return m ? num(m[1]) : null;
     }
     function lerVpsAcc(t) {
-        const m = t.match(/(?:VPS|PSV)\s*(?:da\s+|de\s+)?ACC\s*(?:de\s*)?(\d+(?:[.,]\d+)?)/i);
+        const m = matchNaoNegado(t, /(?:VPS|PSV)\s*(?:da\s+|de\s+)?ACC\s*(?:de\s*)?(\d+(?:[.,]\d+)?)/i);
         return m ? num(m[1]) : null;
     }
     function lerPlaca(t) {
-        if (/sem placa|aus[êe]ncia de placa|n[ãa]o se (?:identifica|observa|v[êe]) placa/i.test(t)) return false;
-        if (/\bplacas?\b|espessamento (?:mio)?intimal/i.test(t)) return true;
+        if (matchNaoNegado(t, /\bplacas?\b|espessamento (?:mio)?intimal/i)) return true;
+        if (/\bplacas?\b|espessamento (?:mio)?intimal/i.test(t)) return false;
         return null;
     }
     function lerEstreitamento(t) {
-        if (/sem estreitamento|luz preservada|sem redu[çc][ãa]o (?:da |de )?luz/i.test(t)) return false;
-        if (/estreitamento|luz (?:reduzida|estreita)|redu[çc][ãa]o da luz/i.test(t)) return true;
+        if (matchNaoNegado(t, /estreitamento|luz (?:reduzida|estreita)|redu[çc][ãa]o da luz/i)) return true;
+        if (/estreitamento|luz (?:reduzida|estreita)|redu[çc][ãa]o da luz|luz preservada/i.test(t)) return false;
         return null;
     }
     function lerMorfologia(t) {
-        const sub = /luz filiforme|fluxo filiforme|quase oclus|sub-?oclus|pr[ée]-?oclus|oclus[ãa]o subtotal|luz muito estreita/i.test(t);
-        const ocl = /oclus[ãa]o total|aus[êe]ncia de fluxo|sem fluxo detect[áa]vel|n[ãa]o se detecta (?:fluxo|luz)|sem luz patente|\boclus[ãa]o\b/i.test(t);
+        const sub = !!matchNaoNegado(t, /luz filiforme|fluxo filiforme|quase oclus|sub-?oclus|pr[ée]-?oclus|oclus[ãa]o subtotal|luz muito estreita/i);
+        const ocl = !!matchNaoNegado(t, /oclus[ãa]o total|aus[êe]ncia de fluxo|sem fluxo detect[áa]vel|n[ãa]o se detecta (?:fluxo|luz)|sem luz patente|\boclus[ãa]o\b/i);
         return { suboclusao: sub, oclusao: ocl && !sub };
     }
     function lerGrauCitado(t) {
-        if (/sub-?oclus|pr[ée]-?oclus|quase oclus/i.test(t)) return 'suboclusao';
-        if (/\boclus[ãa]o\b/i.test(t)) return 'oclusao';
-        if (/≥\s*70|>\s*70|>=\s*70|maior ou igual a 70|superior a 70/i.test(t)) return 'ge70';
-        if (/50\s*(?:a|–|-|—)\s*69/i.test(t)) return 's50_69';
-        if (/<\s*50|menor que 50|inferior a 50/i.test(t)) return 'lt50';
-        if (/sem estenose(?!\s+significativa)/i.test(t)) return 'normal';
+        if (matchNaoNegado(t, /sub-?oclus|pr[ée]-?oclus|quase oclus/i)) return 'suboclusao';
+        if (matchNaoNegado(t, /\boclus[ãa]o\b/i)) return 'oclusao';
+        if (matchNaoNegado(t, /≥\s*70|>\s*70|>=\s*70|maior ou igual a 70|superior a 70/i)) return 'ge70';
+        if (matchNaoNegado(t, /50\s*(?:a|–|-|—)\s*69/i)) return 's50_69';
+        if (matchNaoNegado(t, /<\s*50|menor que 50|inferior a 50/i)) return 'lt50';
+        if (matchNaoNegado(t, /sem estenose(?!\s+significativa)/i)) return 'normal';
         return null;
     }
     function itemCls(idx, d, regra, cat) {
-        const grav = d.tipo === 'checagem' || d.tipo === 'razao_incoerente' ? 'atencao' : 'grave';
-        return { cat, grav, idx, msg: d.msg, sug: SUG_CONF, regra };
+        const atencao = d.tipo === 'checagem' || d.tipo === 'razao_incoerente' || d.tipo === 'conduta' || d.tipo === 'grau_sem_placa' || d.tipo === 'espongiforme';
+        return { cat, grav: atencao ? 'atencao' : 'grave', idx, msg: d.msg, sug: SUG_CONF, regra };
+    }
+    function regraTir(d) {
+        if (d.tipo === 'conduta') return 'tirads:conduta';
+        if (d.tipo === 'espongiforme') return 'tirads:espongiforme';
+        return 'tirads:categoria';
+    }
+    function regraSru(d) {
+        if (d.tipo === 'grau' || d.tipo === 'grau_sem_placa') return 'sru:grau';
+        if (d.tipo === 'razao_incoerente') return 'sru:razao';
+        return 'sru:checagem';
     }
     function conferirTiradsTexto(t) {
         const out = [];
-        let ped = pedacosPor(t, '\\bn[óo]dulo\\b');
+        const idxs = idxsDe(t, '\\bn[óo]dulo\\b');
+        if (!idxs.length) return out;
+        const ped = idxs.map((i, n) => {
+            const fimMax = n + 1 < idxs.length ? idxs[n + 1] : t.length;
+            const fim = fimTrecho(t, i, fimMax);
+            return { idx: i, txt: t.slice(i, fim) };
+        });
         const impM = /impress[aã]o|conclus[aã]o/i.exec(t);
         const imp = impM ? t.slice(impM.index) : '';
         const comComp = ped.filter(p => lerComposicao(p.txt));
-        if (comComp.length === 1 && !citarTR(comComp[0].txt) && citarTR(imp)) ped = ped.map(p => p === comComp[0] ? { idx: p.idx, txt: p.txt + '\n' + imp } : p);
+        if (comComp.length === 1 && !citarTR(comComp[0].txt) && citarTR(imp)) {
+            const frases = imp.split(/[.\n]/).filter(s => /TI-?\s*RADS|TIRADS|\bTR\s*[1-5]\b|PAAF|seguimento|pun[çc][ãa]o/i.test(s)).join('. ');
+            for (let i = 0; i < ped.length; i++) if (ped[i] === comComp[0]) ped[i] = { idx: ped[i].idx, txt: ped[i].txt + '\n' + frases };
+        }
         ped.forEach(p => {
-            const ach = { composicao: lerComposicao(p.txt), ecogenicidade: lerEco(p.txt), forma: lerForma(p.txt), margem: lerMargem(p.txt), focos: lerFocos(p.txt), diametroCm: maiorCm(p.txt), categoriaCitada: citarTR(p.txt), condutaCitada: lerConduta(p.txt) };
+            const ach = { composicao: lerComposicao(p.txt), ecogenicidade: lerEco(p.txt), forma: lerForma(p.txt), margem: lerMargem(p.txt), focos: lerFocos(p.txt), diametroCm: maiorCmNodulo(p.txt), categoriaCitada: citarTR(p.txt), condutaCitada: lerConduta(p.txt) };
             if (!ach.composicao) return;
-            classificarTIRADS(ach).divergencias.forEach(d => out.push(itemCls(p.idx, d, d.tipo === 'conduta' ? 'tirads:conduta' : 'tirads:categoria', 'classificacao')));
+            classificarTIRADS(ach).divergencias.forEach(d => out.push(itemCls(p.idx, d, regraTir(d), 'classificacao')));
         });
         return out;
     }
     function conferirCarotidaTexto(t) {
+        const ambos = /direit/.test(norm(t)) && /esquerd/.test(norm(t));
         const impM = /impress[aã]o|conclus[aã]o/i.exec(t);
         const corpo = impM ? t.slice(0, impM.index) : t;
         const imp = impM ? t.slice(impM.index) : '';
-        let ped = pedacosPor(corpo, 'car[óo]tida(?: interna)? (?:direita|esquerda)|ACI (?:direita|esquerda)');
-        if (ped.length === 1) ped = [{ idx: 0, txt: t }];
-        else ped = ped.map(p => {
-            const n = norm(p.txt);
-            const lado = /direit/.test(n) ? 'direit' : (/esquerd/.test(n) ? 'esquerd' : '');
+        let idxs = idxsDe(corpo, 'car[óo]tida(?:\\s+interna)?\\s+(?:direita|esquerda)|ACI\\s+(?:direita|esquerda)');
+        if (idxs.length < 2) {
+            const alt = idxsDe(corpo, '[àa]\\s+direita|[àa]\\s+esquerda|lado\\s+direito|lado\\s+esquerdo');
+            if (alt.length >= 2) idxs = alt;
+        }
+        if (ambos && idxs.length < 2) return [];
+        const ped = idxs.length >= 2 ? idxs.map((i, n) => {
+            const fim = n + 1 < idxs.length ? idxs[n + 1] : corpo.length;
+            const txt = corpo.slice(i, fim);
+            const lado = /direit/.test(norm(txt)) ? 'direit' : (/esquerd/.test(norm(txt)) ? 'esquerd' : '');
             const extra = lado ? imp.split(/[.\n]/).filter(l => norm(l).indexOf(lado) >= 0).join('. ') : '';
-            return { idx: p.idx, txt: p.txt + '\n' + extra };
-        });
+            return { idx: i, txt: txt + '\n' + extra };
+        }) : [{ idx: idxs[0] || 0, txt: t }];
         const out = [];
         ped.forEach(p => {
             const mor = lerMorfologia(p.txt);
             const dados = { vps: lerVps(p.txt), vdf: lerVdf(p.txt), razao: lerRazao(p.txt), vpsAcc: lerVpsAcc(p.txt), placa: lerPlaca(p.txt), estreitamento: lerEstreitamento(p.txt), suboclusao: mor.suboclusao, oclusao: mor.oclusao, grauCitado: lerGrauCitado(p.txt) };
             if (dados.vps == null && dados.vdf == null && dados.razao == null && !dados.suboclusao && !dados.oclusao) return;
-            classificarCarotidaSRU(dados).divergencias.forEach(d => out.push(itemCls(p.idx, d, d.tipo === 'grau' ? 'sru:grau' : (d.tipo === 'razao_incoerente' ? 'sru:razao' : 'sru:checagem'), 'medidas')));
+            classificarCarotidaSRU(dados).divergencias.forEach(d => out.push(itemCls(p.idx, d, regraSru(d), 'medidas')));
         });
         return out;
     }
