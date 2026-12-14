@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PACS LADI - Plus (visual, pesquisa e calculadoras)
 // @namespace    http://tampermonkey.net/
-// @version      1.72.1
+// @version      1.72.2
 // @description  Substitui o Stylus, o “AM2 - Otimizar textos e colunas” e o “AM2 - Recolher painel de série única” por ajustes liga/desliga que localizam colunas e campos pelo NOME (não pela posição), + pesquisa rápida (Radiopaedia, e-Anatomy, Radiology Assistant…), links rápidos, calculadoras radiológicas, monitor de TC urgente e aviso de chegada do 1º paciente de US (ntfy).
 // @author       Dr. Gabriel Gaspar
 // @match        *://pacs.ladi.org.br/*
@@ -7151,7 +7151,8 @@ ${r.revisor === 'opus' ? '' : `<label title="Chama o Opus 5.5 sozinho em laudo e
         [/CRANIO/, /SEIOS|FACE/, 'Os procedimentos foram realizados na mesma aquisição e avaliam regiões contíguas'],
         [/MAMA/, /AXILA/, 'Os procedimentos foram realizados no mesmo atendimento, com avaliação conjunta das mamas e das regiões axilares'],
         [/INGUINAL/, /PAREDE ABDOMINAL/, 'Os procedimentos foram realizados no mesmo atendimento e avaliam regiões contíguas'],
-        [/TIREOIDE/, /DOPPLER/, 'Os procedimentos foram realizados no mesmo atendimento; o Doppler complementa o estudo da tireoide']
+        // 1.72.2: texto genérico para qualquer exame + Doppler (o nome do exame de base junta várias regiões: "TIREOIDE ESCROTO PENIS OU CRANIO")
+        [/DOPPLER/, /^(?!.*DOPPLER)/, 'Os procedimentos foram realizados no mesmo atendimento; o Doppler complementa o estudo de base']
     ];
     function lcMotivo(a, b) {
         const na = norm(a).toUpperCase(), nb = norm(b).toUpperCase();
