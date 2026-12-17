@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PACS LADI - Plus (visual, pesquisa e calculadoras)
 // @namespace    http://tampermonkey.net/
-// @version      1.72.2
+// @version      1.73.0
 // @description  Substitui o Stylus, o “AM2 - Otimizar textos e colunas” e o “AM2 - Recolher painel de série única” por ajustes liga/desliga que localizam colunas e campos pelo NOME (não pela posição), + pesquisa rápida (Radiopaedia, e-Anatomy, Radiology Assistant…), links rápidos, calculadoras radiológicas, monitor de TC urgente e aviso de chegada do 1º paciente de US (ntfy).
 // @author       Dr. Gabriel Gaspar
 // @match        *://pacs.ladi.org.br/*
@@ -3417,7 +3417,7 @@ Regras: aponte só o que está no texto; NÃO invente achados; quando a mensagem
     // v1.33 — "falsos conhecidos" (guias de lançamento da recepção HAMC/LADI) + como usar o contexto do atendimento.
     // Validado em 26/10/2026: bateria de 24 laudos fictícios × Opus/Grok/Gemini (hoje × só regras × regras+contexto) e
     // 6 casos de laudo no exame/paciente errado — alarmes falsos de região zeraram e os erros reais continuaram 100% detectados.
-    const REV_VERSAO = 'C2'; // v1.70: calibração C2 (levantamento de 11/11 a 06/12/2026 — ver docs/12-REVISAO-IA.md)
+    const REV_VERSAO = 'C3'; // v1.73: calibração C3 = Jev 1.16 no servidor + corte de “grave” do Jev em 0,90 (C2 = v1.70, levantamento de 11/11 a 06/12/2026 — ver docs/12-REVISAO-IA.md)
     const FALSOS_SERV = {
         US: `\nNOMES GENÉRICOS DE PROCEDIMENTO DO SERVIÇO (não definem a região nem o lado — não aponte "exame × região/lado" quando a região do laudo estiver dentro do que o nome cobre): US Estruturas superficiais = parede abdominal, região inguinal (1 código por lado), axila, região cervical/linfonodos, partes moles, músculo, nódulos/lipomas; US Órgãos superficiais = tireoide, bolsa escrotal/testículos, pênis; US Articular = 1 código por articulação (bilateral = 2 códigos; o nome não traz o lado) e cobre também músculo, tendão e partes moles do MESMO segmento do membro (ex.: ombro + braço, quadril + coxa, joelho + perna) — região cervical, parede abdominal ou outro membro NÃO estão cobertos; Doppler venoso ou arterial de MMII unilateral = 1 código por perna (bilateral = 2); Doppler de órgão ou estrutura isolada = território variável; Mamas com axilas = Mamas + Estruturas superficiais; Abdome total + pelve = códigos separados com laudo conjunto; Abdome inferior masculino = próstata via abdominal (próstata, vesículas seminais, resíduo). ATENÇÃO: esses nomes NÃO cobrem outras regiões — laudo de órgãos abdominais num exame de estruturas superficiais, laudo de abdome superior num exame de aparelho urinário (ou o inverso) etc. continuam sendo ERRO GRAVE (laudo/matriz no exame ou paciente errado).`,
         TC: `\nLANÇAMENTOS DO SERVIÇO: no SUS a TC de abdome total é lançada como abdome superior + abdome inferior (pelve); laudos conjuntos (ex.: tórax + abdome) cobrem a soma dos procedimentos. Não aponte "exame × região" por isso. Região do laudo FORA do que foi lançado continua sendo ERRO GRAVE (laudo no exame/paciente errado).`,
@@ -3564,7 +3564,7 @@ ${c.texto}`;
             if (k === 'critico_presente') { if (p >= JEV_LIM.sozinho) achados.push({ categoria: 'critico', gravidade: 'atencao', trecho: '', explicacao: `Possível achado crítico e “Resultado Crítico” desmarcado (${N} ${fmt(p, 2)}).`, sugestao: 'Conferir e marcar se for o caso.', fontes: [eng], [CK[eng].pk]: p, q: k, qtxt: 'Possível achado crítico e “Resultado Crítico” desmarcado.' }); return; }
             const m = mapa[k];
             if (!m || p < Math.max(JEV_LIM.mostrar, JUIZ_MIN[k] || 0)) return;
-            achados.push({ categoria: m[0], gravidade: p >= JEV_LIM.grave ? m[1] : 'atencao', trecho: '', explicacao: `${m[2]} (${N} ${fmt(p, 2)})`, sugestao: '', fontes: [eng], [CK[eng].pk]: p, q: k, qtxt: m[2] });
+            achados.push({ categoria: m[0], gravidade: p >= graveDe(eng) ? m[1] : 'atencao', trecho: '', explicacao: `${m[2]} (${N} ${fmt(p, 2)})`, sugestao: '', fontes: [eng], [CK[eng].pk]: p, q: k, qtxt: m[2] });
         });
         // v1.23: lados por escolha (só com confiança ≥ 0,75)
         const lc = ans.lado_corpo_ch, lk = ans.lado_conc_ch, lado = x => x && x.confidence >= 0.75 && ['direito', 'esquerdo'].includes(x.choice) ? x.choice : null;
@@ -6160,6 +6160,11 @@ ${r.revisor === 'opus' ? '' : `<label title="Chama o Opus 5.5 sozinho em laudo e
     const REV_LLMS = ['opus', 'sonnet', 'gemini', 'grok', 'haiku', 'fable', 'argon', 'carbon', 'parecer'];
     // v1.23 — limiares do Jev num só lugar (calibrar com o registro de Ignorar/Corrigir): mostrar ≥ 0,5; sozinho ≥ 0,7; grave ≥ 0,85; juiz < 0,3 = provável falso alarme
     const JEV_LIM = Object.assign({ mostrar: 0.5, sozinho: 0.7, grave: 0.85, falso: 0.3 }, (cfg.rev && cfg.rev.jevLim) || {});
+    // v1.73 (C3): corte de “grave” por modelo de decisão. O Jev 1.16 responde com mais convicção que o 1.14 (bateria 2, 17/12/2026:
+    // perguntas extras ≥ 0,85 = 25–27 contra 18–19); em 0,90 fica perto do nível antigo. Luna e Gemini Decision não mudaram: seguem em 0,85.
+    // Se o usuário gravou um corte próprio (cfg.rev.jevLim.grave), ele vale para todos.
+    const JEV_GRAVE = { jev: 0.9 };
+    const graveDe = eng => (cfg.rev && cfg.rev.jevLim && cfg.rev.jevLim.grave != null) ? JEV_LIM.grave : (JEV_GRAVE[eng] || JEV_LIM.grave);
     const REV_EXTENSO = 3000; // caracteres: acima disso o sênior entra sozinho (se ligado)
     function achadosAtuais(r) {
         // ordem: regras e LLMs primeiro (têm trecho); Jev por último, junta-se pela categoria
@@ -6180,7 +6185,7 @@ ${r.revisor === 'opus' ? '' : `<label title="Chama o Opus 5.5 sozinho em laudo e
         soltos.forEach(({ j, votos }) => {
             const quem = Object.keys(votos).filter(e => votos[e] >= JEV_LIM.mostrar), ps = quem.map(e => votos[e]);
             if (nResp >= 2 ? quem.length < 2 : !ps.some(p => p >= JEV_LIM.sozinho)) return;
-            const forte = ps.every(p => p >= JEV_LIM.grave);
+            const forte = quem.every(e => votos[e] >= graveDe(e));
             const item = Object.assign({}, j, { fontes: quem, gravidade: forte ? j.gravidade : 'atencao', soTriagem: true });
             if (j.qtxt) item.explicacao = j.qtxt;
             quem.forEach(e => { item[CK[e].pk] = votos[e]; });
@@ -8061,6 +8066,6 @@ ${BLOCKS.map(([k, n, d]) => `<label class="pp-tog"><input type="checkbox" data-b
         setInterval(checar, 6 * 3600000);
     })('PACS Plus', 'https://raw.githubusercontent.com/Gaspar-Radio/pacs-plus/main/pacs-plus.user.js');
 
-    if (window.__PP_TEST__) window.__PP_TEST__.api = { eaPintar, eaTesteSet: (linhas, dia) => { eaLinhas = linhas; eaDia = dia; eaOk = true; eaEm = Date.now(); }, eaHoje, alMotivo, alEstado, alAtualizar, alTick, alRotulo, alGuarda, alPintarNovos, alGet: () => ({ arr: alArr, em: alEm, sig: alSig, falhas: alFalhas, prox: alProx, mudouEm: alMudouEm, novos: [...alNovos], mot: alMot }), alSet: o => { if ('uso' in o) alUso = o.uso; if ('em' in o) alEm = o.em; if ('prox' in o) alProx = o.prox; if ('falhas' in o) alFalhas = o.falhas; if ('mudouEm' in o) alMudouEm = o.mudouEm; }, crAplicar, crGrupoDoExame, regraDe, motivosDe, htmlFalta, FALTA_CATS, revMensagem, revSistema, contextoAtendimento, JUIZ_SEM, REV_VERSAO, residuoIA, resLista, resSalvar, resExcecaoAdd, resNuvemBaixar, resVigiar, resProposta, RES_KEY, RES_MOT_EXC, conferenciaRapida, crLista, crLimpar, crTick, CR_PADRAO, CR_KEY, quemLiberou, selosLista, clsPainel, lpSecMarcas, lpPickLista, lpmDeLinha, lpAbrirForm, lpTelaHtml, refsDoExame, meuUsuCodigo, lpTesteSet: (r, k, t) => { if (r) lpRows = r; if (k) lpMarcas = k; if (t !== undefined) lpTela = t; }, tgEnviar, tgServidor, chegMsg, chegProcessar, chegPrimeiro, flClassificar, flCabecalho, flMenu, flLimpar, flPagina, ocultarLinhasLista, lpPainel, lpResumir, flGet: () => ({ ex: flEx, sit: flSit, stat: flStat, pac: flPac }), flSet: (e, t) => { flEx = new Set(e || []); flSit = new Set(t || []); }, revJev, triagemAcesa, revisar, hiAtualizar, hiPares, hiSerPedir, hlSerPedir, hlPintarSeries, hlAplicarFiltro, refsServico, MOT_CAT, serIconesLista, serBuscar, serPedirGrupo, hlAbrir, histAcoes, pintarHistAcoes, hlPintarContagens, ppBalaoNum, radiantPronto, regrasLaudo, juntarAchados, chegCiclo, chegEstado, chegHist, chegJanelas, proximaJanela, iniciais, usCurto, chegTestePaciente, urgCiclo, urgProcessar, urgTick, urgEstado, urgSalvar, urgBanner, urgMsg, aplicarPrazosLista, naEscalaData, tcEhMeu, urgLer, get cfg() { return cfg; }, saveCfg, loadCfg: () => recarregarCfg(),
+    if (window.__PP_TEST__) window.__PP_TEST__.api = { revJev, graveDe, eaPintar, eaTesteSet: (linhas, dia) => { eaLinhas = linhas; eaDia = dia; eaOk = true; eaEm = Date.now(); }, eaHoje, alMotivo, alEstado, alAtualizar, alTick, alRotulo, alGuarda, alPintarNovos, alGet: () => ({ arr: alArr, em: alEm, sig: alSig, falhas: alFalhas, prox: alProx, mudouEm: alMudouEm, novos: [...alNovos], mot: alMot }), alSet: o => { if ('uso' in o) alUso = o.uso; if ('em' in o) alEm = o.em; if ('prox' in o) alProx = o.prox; if ('falhas' in o) alFalhas = o.falhas; if ('mudouEm' in o) alMudouEm = o.mudouEm; }, crAplicar, crGrupoDoExame, regraDe, motivosDe, htmlFalta, FALTA_CATS, revMensagem, revSistema, contextoAtendimento, JUIZ_SEM, REV_VERSAO, residuoIA, resLista, resSalvar, resExcecaoAdd, resNuvemBaixar, resVigiar, resProposta, RES_KEY, RES_MOT_EXC, conferenciaRapida, crLista, crLimpar, crTick, CR_PADRAO, CR_KEY, quemLiberou, selosLista, clsPainel, lpSecMarcas, lpPickLista, lpmDeLinha, lpAbrirForm, lpTelaHtml, refsDoExame, meuUsuCodigo, lpTesteSet: (r, k, t) => { if (r) lpRows = r; if (k) lpMarcas = k; if (t !== undefined) lpTela = t; }, tgEnviar, tgServidor, chegMsg, chegProcessar, chegPrimeiro, flClassificar, flCabecalho, flMenu, flLimpar, flPagina, ocultarLinhasLista, lpPainel, lpResumir, flGet: () => ({ ex: flEx, sit: flSit, stat: flStat, pac: flPac }), flSet: (e, t) => { flEx = new Set(e || []); flSit = new Set(t || []); }, revJev, triagemAcesa, revisar, hiAtualizar, hiPares, hiSerPedir, hlSerPedir, hlPintarSeries, hlAplicarFiltro, refsServico, MOT_CAT, serIconesLista, serBuscar, serPedirGrupo, hlAbrir, histAcoes, pintarHistAcoes, hlPintarContagens, ppBalaoNum, radiantPronto, regrasLaudo, juntarAchados, chegCiclo, chegEstado, chegHist, chegJanelas, proximaJanela, iniciais, usCurto, chegTestePaciente, urgCiclo, urgProcessar, urgTick, urgEstado, urgSalvar, urgBanner, urgMsg, aplicarPrazosLista, naEscalaData, tcEhMeu, urgLer, get cfg() { return cfg; }, saveCfg, loadCfg: () => recarregarCfg(),
         comBotoesLaudo, revCarbon, serLer, serVelho, serVis, serMem, revGemini, revArgon, rodarMaster, geminiNome, renderRevisao, hashTxt, revVigiar, conferenciaRapida, agendarConferencia, aplicarTrocas, achadoResolvido, conferirAplicadas, pendencias, achadosAtuais, chaveAchado, pedidoOpus, corrigirIA, enviarPedido, pedirCorrecao, revFable, cronometroLeve, slaFaixa, get revAtual() { return revAtual; }, set revAtual(v) { revAtual = v; } };
 })();
