@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PACS LADI - Plus (visual, pesquisa e calculadoras)
 // @namespace    http://tampermonkey.net/
-// @version      1.73.0
+// @version      1.74.0
 // @description  Substitui o Stylus, o “AM2 - Otimizar textos e colunas” e o “AM2 - Recolher painel de série única” por ajustes liga/desliga que localizam colunas e campos pelo NOME (não pela posição), + pesquisa rápida (Radiopaedia, e-Anatomy, Radiology Assistant…), links rápidos, calculadoras radiológicas, monitor de TC urgente e aviso de chegada do 1º paciente de US (ntfy).
 // @author       Dr. Gabriel Gaspar
 // @match        *://pacs.ladi.org.br/*
@@ -6161,9 +6161,9 @@ ${r.revisor === 'opus' ? '' : `<label title="Chama o Opus 5.5 sozinho em laudo e
     // v1.23 — limiares do Jev num só lugar (calibrar com o registro de Ignorar/Corrigir): mostrar ≥ 0,5; sozinho ≥ 0,7; grave ≥ 0,85; juiz < 0,3 = provável falso alarme
     const JEV_LIM = Object.assign({ mostrar: 0.5, sozinho: 0.7, grave: 0.85, falso: 0.3 }, (cfg.rev && cfg.rev.jevLim) || {});
     // v1.73 (C3): corte de “grave” por modelo de decisão. O Jev 1.16 responde com mais convicção que o 1.14 (bateria 2, 17/12/2026:
-    // perguntas extras ≥ 0,85 = 25–27 contra 18–19); em 0,90 fica perto do nível antigo. Luna e Gemini Decision não mudaram: seguem em 0,85.
+    // perguntas extras ≥ 0,85 = 25–27 contra 18–19); em 0,90 fica perto do nível antigo. A Luna não mudou: segue em 0,85.
     // Se o usuário gravou um corte próprio (cfg.rev.jevLim.grave), ele vale para todos.
-    const JEV_GRAVE = { jev: 0.9 };
+    const JEV_GRAVE = { jev: 0.9, gdec: 0.95 }; // v1.74: Gemini Decision 2 no servidor (ia-proxy v29) — em 0,95 fica no nível do Decision 1 em 0,85 (30 × 29 perguntas extras)
     const graveDe = eng => (cfg.rev && cfg.rev.jevLim && cfg.rev.jevLim.grave != null) ? JEV_LIM.grave : (JEV_GRAVE[eng] || JEV_LIM.grave);
     const REV_EXTENSO = 3000; // caracteres: acima disso o sênior entra sozinho (se ligado)
     function achadosAtuais(r) {
