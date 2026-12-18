@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WhatsApp Web - Reescrever (Gaspar)
 // @namespace    gaspar.rad
-// @version      1.14.0
+// @version      1.15.0
 // @description  Reescreve o rascunho com Gemini usando o contexto da conversa (Alt+R) e transcreve áudios com botão em cada mensagem (Alt+T = último tocado). Também: barra de conversas ajustável (largura/zoom/ocultar), limpeza de botões, fixados ilimitados, esconder elementos (ex.: Blueticks) e modo privacidade (Alt+S). Nunca envia sozinho.
 // @match        https://web.whatsapp.com/*
 // @updateURL    https://raw.githubusercontent.com/Gaspar-Radio/pacs-plus/main/whatsapp-suite.user.js
@@ -87,8 +87,11 @@
   // =====================================================================
   // v1.9 (12/11/2026): Gemini 4 Hydrogen (sucessor do Flash) como padrão; reserva 3.8 → 3.6 Flash.
   // Raciocínio sempre em "low": o padrão do Hydrogen é "high" (lento demais para reescrever/transcrever).
-  const MODEL_MAIN = 'gemini-4-hydrogen', MODEL_ALT = 'gemini-3.6-flash'; // v1.12.1: o 3.8 Flash saiu (custo); a comparação passa a ser com o 3.6 Flash
-  const MODELS = [MODEL_MAIN, MODEL_ALT];
+  // v1.15 (18/12/2026): texto (reescrever, responder, resumir) pelo Gemini Helium (id gemini-helium, sem o "4"), lançado pelo Google
+  // em 18/12/2026 como sucessor do Hydrogen, ao mesmo preço. Raciocínio continua em "low" (o padrão do Helium também é "high").
+  // O Hydrogen fica como reserva do texto e continua sendo a 2ª opção do áudio (MODEL_AUDIO): ali ele já foi conferido com áudio real.
+  const MODEL_MAIN = 'gemini-helium', MODEL_AUDIO = 'gemini-4-hydrogen', MODEL_ALT = 'gemini-3.6-flash'; // v1.12.1: o 3.8 Flash saiu (custo)
+  const MODELS = [MODEL_MAIN, MODEL_AUDIO, MODEL_ALT];
   // v1.14 (11/12/2026): áudio → texto pelo Gemini Transcribe 1 (modelo só de transcrição, lançado em 10/12/2026).
   // O Hydrogen continua em tudo que é texto (reescrever, responder, resumir) e fica como 2ª opção do áudio:
   // botão "↻ Refazer com Gemini 4 Hydrogen (comparar)" e reserva automática se o Transcribe falhar.
@@ -100,7 +103,7 @@
     'TI-RADS', 'BI-RADS', 'LI-RADS', 'PI-RADS', 'O-RADS', 'Bosniak', 'laudo', 'encaixe', 'contraste', 'creatinina', 'PACS', 'SPDATA', 'e-SUS', 'regulação',
     'HAMC', 'LADI', 'IPSEMG', 'CASSI', 'Unimed', 'SERPRAM', 'SUS', 'Prefeitura', 'PSF'];
   const trVocab = () => { const t = String(GM_getValue('tr_vocab', '') || '').trim(); return (t ? t.split(/[\n;]+/) : TR_VOCAB_DEF).map(x => x.trim()).filter(x => x.length >= 2 && x.length <= 80).slice(0, 1000); };
-  const modelName = m => /transcribe/.test(m || '') ? 'Gemini Transcribe 1' : /hydrogen/.test(m || '') ? 'Gemini 4 Hydrogen' : /3\.8/.test(m || '') ? 'Gemini 3.8 Flash' : /3\.6/.test(m || '') ? 'Gemini 3.6 Flash' : (m || 'Gemini');
+  const modelName = m => /transcribe/.test(m || '') ? 'Gemini Transcribe 1' : /helium/.test(m || '') ? 'Gemini Helium' : /hydrogen/.test(m || '') ? 'Gemini 4 Hydrogen' : /3\.8/.test(m || '') ? 'Gemini 3.8 Flash' : /3\.6/.test(m || '') ? 'Gemini 3.6 Flash' : (m || 'Gemini');
   const N_CONTEXTO = 10;
 
   const BASE = `Você reescreve mensagens de WhatsApp do Dr. Gabriel Gaspar, médico radiologista brasileiro (US, Doppler, TC), que conversa principalmente com colegas médicos.
@@ -575,7 +578,7 @@ Regras obrigatórias:
           el('button', { text: a.summary ? (a.showSum ? 'Ocultar resumo' : 'Ver resumo') : (a.busy ? 'Resumindo…' : 'Resumir'), onclick: e => { e.stopPropagation(); toggleSummary(id); } })),
         el('div', { text: a.transcript }),
         a.blob ? el('div', { cls: 'gz-tr-h', style: 'margin:4px 0 0' }, el('button', {
-          text: '↻ Refazer com ' + modelName(/transcribe/.test(a.model || '') ? MODEL_MAIN : MODEL_TR) + ' (comparar)',
+          text: '↻ Refazer com ' + modelName(/transcribe/.test(a.model || '') ? MODEL_AUDIO : MODEL_TR) + ' (comparar)',
           onclick: e => { e.stopPropagation(); retranscribe(id); } })) : el('div', { cls: 'gz-tr-h', style: 'margin:4px 0 0;opacity:.7', text: '💾 Transcrição salva — para refazer, dê play no áudio.' }),
         a.summary && a.showSum ? el('div', { cls: 'gz-tr-sum', text: a.summary }) : null);
       box.dataset.kind = 'tr'; box.dataset.v = String(a.v || 0);
@@ -592,7 +595,7 @@ Regras obrigatórias:
     if (!a || a.busy) return;
     a.byModel = a.byModel || {};
     if (a.model) a.byModel[a.model] = a.transcript;
-    const alvo = /transcribe/.test(a.model || '') ? MODEL_MAIN : MODEL_TR; // v1.14: alterna Transcribe 1 ↔ Hydrogen
+    const alvo = /transcribe/.test(a.model || '') ? MODEL_AUDIO : MODEL_TR; // v1.14: alterna Transcribe 1 ↔ Hydrogen
     const pronto = Object.keys(a.byModel).find(m => m !== a.model && (alvo === MODEL_TR ? /transcribe/.test(m) : !/transcribe/.test(m)));
     a.summary = null;
     if (pronto) { a.transcript = a.byModel[pronto]; a.model = pronto; trSalvar(id, a); return bump(id); }
@@ -630,7 +633,7 @@ Regras obrigatórias:
     if (pedido !== MODEL_TR) return comHydrogen(pedido);
     geminiTranscribe(b64, mime).then(
       r => fim(null, r.texto, r.modelo),
-      e => { console.warn('[Suíte] Transcribe 1 falhou; usando o Hydrogen:', e && e.message || e); comHydrogen(MODEL_MAIN); }); // reserva automática
+      e => { console.warn('[Suíte] Transcribe 1 falhou; usando o Hydrogen:', e && e.message || e); comHydrogen(MODEL_AUDIO); }); // reserva automática
   }
 
   // v1.14 — Gemini Transcribe 1: pela nuvem (função "transcrever" do Supabase, chave só lá) ou direto com a chave deste navegador.
@@ -1797,7 +1800,7 @@ Regras obrigatórias:
 
       sec('Gemini'),
       chk('Usar a IA pela nuvem (chave só no Supabase; exige a sincronização conectada)', () => !GM_getValue('ia_direct', false), v => GM_setValue('ia_direct', !v)),
-      el('div', { cls: 'gz-note', text: `Texto (reescrever, responder, resumir): ${modelName(MODEL_MAIN)} (reserva automática: 3.6 Flash). Áudio: ${modelName(MODEL_TR)} (reserva automática: ${modelName(MODEL_MAIN)}; no áudio transcrito, "↻ Refazer com…" compara os dois). ${usaNuvem() ? 'Agora: pela nuvem.' : 'Agora: chave deste navegador.'}` }),
+      el('div', { cls: 'gz-note', text: `Texto (reescrever, responder, resumir): ${modelName(MODEL_MAIN)} (reserva automática: ${modelName(MODEL_AUDIO)}, depois 3.6 Flash). Áudio: ${modelName(MODEL_TR)} (reserva automática: ${modelName(MODEL_AUDIO)}; no áudio transcrito, "↻ Refazer com…" compara os dois). ${usaNuvem() ? 'Agora: pela nuvem.' : 'Agora: chave deste navegador.'}` }),
       sec('Termos para a transcrição de áudio'),
       trVocabBox(),
       el('div', { cls: 'gz-row' }, btn('Alterar chave da API', () => {

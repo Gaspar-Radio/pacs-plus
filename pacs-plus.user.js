@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PACS LADI - Plus (visual, pesquisa e calculadoras)
 // @namespace    http://tampermonkey.net/
-// @version      1.74.0
+// @version      1.75.0
 // @description  Substitui o Stylus, o “AM2 - Otimizar textos e colunas” e o “AM2 - Recolher painel de série única” por ajustes liga/desliga que localizam colunas e campos pelo NOME (não pela posição), + pesquisa rápida (Radiopaedia, e-Anatomy, Radiology Assistant…), links rápidos, calculadoras radiológicas, monitor de TC urgente e aviso de chegada do 1º paciente de US (ntfy).
 // @author       Dr. Gabriel Gaspar
 // @match        *://pacs.ladi.org.br/*
@@ -53,7 +53,7 @@
         ['barraUnica', 'Barra única no topo', 'Agenda, Plus e Anamnese TC lado a lado na barra do PACS (sem cobrir o logo nem uns aos outros) + avisos: nuvem da Agenda e TC urgente'],
         ['temaGrafite', 'Tema grafite no laudo', 'Moldura e barra do editor em cinza-escuro, coerentes com o tema escuro do PACS. O “papel” (normal / suave / escuro) troca no botão ◐ da barra única ou em ⚙️ Ajustes. Só a tela: a impressão não muda'],
         ['laudoBotoes', 'Laudo: linha de botões enxuta', 'Oculta Gravar áudio, Ass. Única/Dupla e os botões Assinar, Analisar e Pré-Laudo; alinha Padrão, Anexos, Visualizar, Imprimir e Resultado crítico numa linha só'],
-        ['revisaoIA', 'Laudo: 🛡 Revisar (regras + IA)', 'Botão na barra do editor: regras fixas + Jev (checklist com probabilidade) + Claude Opus 5.5 (ou Sonnet) + Gemini 4 Hydrogen, procuram incompatibilidades (lado, sexo, corpo × conclusão, medidas/unidades, contraste, padrão do serviço…). ✍ Corrigir propõe antes → depois (conta: o Plus; frase/lado: Sonnet; diagnóstico: Opus) e só altera ao clicar Aplicar. Usa o login da Agenda'],
+        ['revisaoIA', 'Laudo: 🛡 Revisar (regras + IA)', 'Botão na barra do editor: regras fixas + Jev (checklist com probabilidade) + Claude Opus 5.5 (ou Sonnet) + Gemini Helium, procuram incompatibilidades (lado, sexo, corpo × conclusão, medidas/unidades, contraste, padrão do serviço…). ✍ Corrigir propõe antes → depois (conta: o Plus; frase/lado: Sonnet; diagnóstico: Opus) e só altera ao clicar Aplicar. Usa o login da Agenda'],
         ['rodapeCompacto', 'Rodapé da lista compacto', 'Linha “Linhas por página / 1-50 de …” com 30 px de altura (antes ~60 px)'],
         ['zoomPdf', 'Laudo impresso (PDF) já abre com zoom', 'Ao clicar em Imprimir, a aba do PDF abre no zoom escolhido em ⚙️ Ajustes (padrão 110%) em vez de 100%. Só a visualização: o papel impresso não muda'],
         ['zoomLaudo', 'Laudo: zoom só da folha (A− 120% A+)', 'Controle na barra do editor: aumenta ou diminui só o texto da folha do laudo (90–160%), salvo neste computador. Só a tela: a impressão não muda'],
@@ -418,6 +418,7 @@ html body .v-dialog__content .row.pp-rodape.pp-rodape.pp-rodape > .v-btn.v-btn.p
 #pp-rev .pr-falta-c { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; } #pp-rev .pr-falta .pr-b.on { background: #b45309; border-color: #f59e0b; color: #fff; }
 #pp-rev .pr-falta-t { width: 100%; background: #0f172a; color: #e2e8f0; border: 1px solid #334155; border-radius: 5px; font: inherit; padding: 4px 6px; } #pp-rev .pr-falta-a { display: flex; gap: 6px; margin-top: 6px; }
 #pp-rev .pr-log { flex-basis: 100%; color: #64748b; font-size: 10.5px; }
+#pp-rev .pr-legb { padding: 3px 7px; font-weight: 400; }
 #pp-rev .pr-err { margin: 4px 10px 0; color: #fca5a5; font-size: 11px; }
 #pp-rev .pr-info { margin: 4px 10px 0; color: #c4b5fd; font-size: 11px; }
 #pp-rev .pr-f.jev { background: #134e4a; color: #99f6e4; } #pp-rev .pr-f.luna { background: #1e3a8a; color: #bfdbfe; } #pp-rev .pr-f.sonnet { background: #7c2d12; color: #fdba74; } #pp-rev .pr-f.opus { background: #581c87; color: #f5d0fe; } #pp-rev .pr-f.fable { background: #713f12; color: #fde68a; } #pp-rev .pr-f.argon { background: #1e40af; color: #dbeafe; } #pp-rev .pr-f.parecer { background: #1e40af; color: #dbeafe; } #pp-rev .pr-f.carbon { background: #3730a3; color: #e0e7ff; } #pp-rev .pr-mst { display: inline-flex; align-items: center; gap: 4px; padding: 1px 4px 1px 7px; border: 1px solid #a16207; border-radius: 7px; color: #fde68a; font-size: 12px; font-weight: 700; } #pp-rev .pr-mst .pr-b { padding: 3px 7px; } #pp-rev .pr-f.grok { background: #27272a; color: #e4e4e7; } #pp-rev .pr-fraco { font-size: 11px; color: #a1a1aa; font-style: italic; margin-top: 2px; }`,
@@ -3608,13 +3609,18 @@ ${c.texto}`;
     // O servidor (ia-proxy) só conhece o Hydrogen a partir da v17 dele: enquanto não for atualizado, ele devolveria o 3.6 Flash
     // calado → o Plus percebe (modelo devolvido ≠ pedido e sem lista de falhas) e volta a pedir o 3.8 Flash até recarregar a página.
     const REV_MASTER_TXT = '\nVocê é o REVISOR MASTER (última instância, acima do sênior): leia o laudo inteiro, confira cada número, classificação e conduta, e aponte SÓ o que é erro de verdade — falso alarme custa tempo do médico.';
-    const GEMINI_REVISOR = 'gemini-4-hydrogen'; // v1.62.0: o 3.8 Flash saiu de vez (substituído pelo Hydrogen em 12/11)
+    // v1.75.0 (18/12/2026) — Gemini Helium (id gemini-helium, sem o "4") no lugar do Hydrogen: o Google lançou o Helium em 18/12/2026
+    // como sucessor, ao mesmo preço. Bateria 2 (testes/revisor/RESULTADOS-helium-18-12.md): mesmos 24/24 erros do Hydrogen, nos dois
+    // níveis. O parecer fica em raciocínio MÉDIO por escolha do usuário ("prefiro mais comentários"); o "+ Gemini" segue em baixo.
+    // Exige o ia-proxy v30 (gemini-helium na lista; reserva do servidor: Helium → Hydrogen → 3.6 Flash).
+    const GEMINI_REVISOR = 'gemini-helium';
+    const PARECER_NIVEL = 'medium';
     // v1.65.0 (03/12/2026) — Gemini 4 Neon no lugar do Argon como Master manual. O Google descontinuou o Argon: a partir de
     // 15/12/2026 o pedido a gemini-4-argon é atendido pelo Carbon, ao preço do Carbon (o botão “Argon” viraria um segundo Carbon).
     // A chave interna continua 'argon' (registros antigos, cores e histórico de achados seguem válidos); só o modelo e o nome mudam.
     // Exige o ia-proxy v26 (gemini-4-neon na lista do servidor).
     const GEMINI_MASTERS = { argon: 'gemini-4-neon', carbon: 'gemini-4-carbon' }; // v1.51: Carbon ao lado do Argon; v1.65.0: Argon → Neon
-    const geminiNome = m => /carbon/.test(m || '') ? 'Gemini 4 Carbon' : /neon/.test(m || '') ? 'Gemini 4 Neon' : /argon/.test(m || '') ? 'Gemini 4 Argon' : /hydrogen/.test(m || '') ? 'Gemini 4 Hydrogen' : /3\.8/.test(m || '') ? 'Gemini 3.8 Flash' : /3\.6/.test(m || '') ? 'Gemini 3.6 Flash' : 'Gemini';
+    const geminiNome = m => /carbon/.test(m || '') ? 'Gemini 4 Carbon' : /neon/.test(m || '') ? 'Gemini 4 Neon' : /argon/.test(m || '') ? 'Gemini 4 Argon' : /helium/.test(m || '') ? 'Gemini Helium' : /hydrogen/.test(m || '') ? 'Gemini 4 Hydrogen' : /3\.8/.test(m || '') ? 'Gemini 3.8 Flash' : /3\.6/.test(m || '') ? 'Gemini 3.6 Flash' : 'Gemini';
     const geminiChamar = (c, modelo, nivel, extra) => iaProxy({ acao: 'gemini', modelo, system: revSistema(c, extra || ''), parts: [{ text: revMensagem(c) }],
         generationConfig: { responseMimeType: 'application/json', responseSchema: REV_SCHEMA_GEMINI, temperature: 0, thinkingConfig: { thinkingLevel: nivel } } }); // v1.32.1: revisor comum em low (padrão medium = lento)
     function geminiResultado(d, fonte, t0) {
@@ -3642,8 +3648,9 @@ ${c.texto}`;
     // e ~1/3 do custo (Argon e Carbon dobram de preço em 01/12/2026). Argon e Carbon ficam só como Master manual (botão).
     async function revParecer(c) {
         const t0 = performance.now();
-        const d = await geminiChamar(c, GEMINI_REVISOR, 'medium', REV_MASTER_TXT);
-        if (!/hydrogen/.test(d.modelo || '')) throw new Error('o Google não respondeu com o Gemini 4 Hydrogen (veio ' + geminiNome(d.modelo) + ')' + (Array.isArray(d.falhas) && d.falhas.length ? ': ' + d.falhas.join(' | ').slice(0, 160) : ''));
+        const d = await geminiChamar(c, GEMINI_REVISOR, PARECER_NIVEL, REV_MASTER_TXT);
+        // v1.75.0: o Hydrogen é a reserva do servidor para o Helium (já validado no parecer) → aceito, e o selo mostra quem respondeu; um Flash, não
+        if (!/helium|hydrogen/.test(d.modelo || '')) throw new Error('o Google não respondeu com o Gemini Helium nem com a reserva dele (veio ' + geminiNome(d.modelo) + ')' + (Array.isArray(d.falhas) && d.falhas.length ? ': ' + d.falhas.join(' | ').slice(0, 160) : ''));
         return geminiResultado(d, 'parecer', t0);
     }
     const revCarbon = c => revGeminiMaster(c, 'carbon');
@@ -4075,6 +4082,8 @@ ${cr.obs ? `<div class="pr-obs">${cr.hist ? 'IA: ' : ''}${esc(cr.obs)}</div>` : 
 <div class="pr-resb"><button class="pr-b" id="pr-res-ok">Salvar</button><small>${esc(revResMsg)}</small></div></div>`;
     }
     let revOpcoesAbertas = false; // v1.48: ⚙ do rodapé do revisor (vale até recarregar a página)
+    const LEGENDA_REV = 'Vermelho = grave · borda dupla = mais de uma fonte · Jev = probabilidade de erro (0–1); “provável falso alarme” = só uma IA apontou e o Jev discorda. A IA pode errar: a decisão é sua.';
+    let revComAberto = false, revLegAberta = false; // v1.75.0: menu "👑 Revisar com" e legenda (ⓘ) do rodapé
     let revAtual = null; // { hash, ctx, regras, haiku, gemini, erroH, erroG, carregando, ignorados:Set, depois:fn }
     const hashTxt = s => { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return String(h); };
     function revPainel() {
@@ -5996,7 +6005,7 @@ ${r.alterado && !r.carregando ? `<div class="pr-alt">✎ O laudo mudou desde est
 <div class="pr-pedb"><label title="Aplica a resposta direto no laudo (Ctrl+Z desfaz)"><input type="checkbox" id="pr-ped-dir" ${rc.pedidoDireto ? 'checked' : ''}> Aplicar direto</label><button class="pr-b cor" id="pr-ped-env" title="Ctrl+Enter">Enviar ao Opus</button><button class="pr-b cor" id="pr-ped-fab" title="Claude Fable 5.2 (esforço médio), acima do Opus — mais lento e ≈ 2× o custo">👑 Enviar ao Fable</button></div>
 ${(r.pedidos || []).slice().reverse().map(k => !r.corr[k] ? '' : mini.has(k) ? `<div class="pr-mini" data-maxi="${k}">▸ 💬 “${esc(String(r.corr[k].pedido).slice(0, 70))}” — ${estadoCorr(r.corr[k])}</div>` : `<div class="pr-pd" data-k="${k}"><div class="pr-pq">“${esc(r.corr[k].pedido)}”</div>${htmlCorrecao(r.corr[k], k)}</div>`).join('')}</div>
 ${erros.length ? `<div class="pr-err">${erros.map(([m, e]) => MOTORES[m].nome + ': ' + esc(e)).join('<br>')}</div>` : ''}
-${r.motivoOpus ? `<div class="pr-info">🎓 Opus chamado: ${esc(r.motivoOpus)}</div>` : ''}${r.parecerAuto ? `<div class="pr-info">🔎 A triagem acendeu: parecer do Gemini 4 Hydrogen chamado${r.res.parecer ? '' : r.err.parecer ? ' (falhou)' : '…'}</div>` : ''}
+${r.motivoOpus ? `<div class="pr-info">🎓 Opus chamado: ${esc(r.motivoOpus)}</div>` : ''}${r.parecerAuto ? `<div class="pr-info">🔎 A triagem acendeu: parecer do ${geminiNome((r.res.parecer && r.res.parecer.modelo) || GEMINI_REVISOR)} chamado${r.res.parecer ? '' : r.err.parecer ? ' (falhou)' : '…'}</div>` : ''}
 ${r.triagem === 'normal' ? `<div class="pr-info">✓ Triagem: laudo normal pelas regras + Jev — IAs não chamadas (sem custo). <button class="pr-b sec" id="pr-tri-full">Revisar com as IAs</button></div>` : ''}
 ${r.depois ? `<div class="pr-lib ${pendTot ? 'g' : ''}">${r.carregando ? '⏳ Revisando antes de liberar…' : confRod ? '⏳ Conferindo o texto corrigido (Jev + Luna)…' : pendTot ? `⚠ ${pendTot} pendência(s)${graves ? ` (${graves} grave(s))` : ''}${nConf ? ` — ${nConf} da conferência rápida` : ''}${nRes ? ` · ${nRes} já corrigida(s)` : ''}. Corrija, ignore ou libere mesmo assim — nada é liberado sem o seu clique.` : nRes ? `✓ Sem pendências — ${nRes} corrigida(s) no laudo${r.conf && r.conf.estado === 'ok' ? ', conferidas' : ''}.` : '✓ Sem pendências.'}
 <div class="pr-libb"><button class="pr-b" id="pr-lib">${r.carregando || confRod ? 'Liberar sem esperar' : pendTot ? 'Liberar mesmo assim' : 'Liberar'}</button><button class="pr-b sec" id="pr-canc">Voltar ao laudo</button></div></div>` : ''}
@@ -6011,16 +6020,18 @@ ${a.sugestao ? `<div class="pr-sg">→ ${esc(a.sugestao)}</div>` : ''}
             : `<div class="pr-vazio">${r.carregando ? 'Analisando…' : '✓ Nenhuma incompatibilidade encontrada.'}</div>`}</div>
 ${(r.triRecolhida || []).length ? `<div class="pr-tri"><button id="pr-tri-b" title="Perguntas que 2 modelos de triagem acenderam e que nenhuma IA de parecer confirmou. Não contam como pendência.">🔎 Triagem: ${r.triRecolhida.length} pergunta(s) acesa(s) sem confirmação do parecer ${r.triAberta ? '▴' : '▾'}</button>${r.triAberta ? r.triRecolhida.map(a => `<div class="pr-tri-l">${esc(a.explicacao)} ${a.fontes.map(f => fonteChip(f, a)).join('')}</div>`).join('') : ''}</div>` : ''}
 ${htmlFalta(r)}
-<div class="pr-rod"><label><input type="checkbox" id="pr-auto" ${rc.noLiberar ? 'checked' : ''}> Revisar ao clicar Liberar</label>
-<button class="pr-b sec" id="pr-cfg" title="Opções pouco usadas: revisar ao colar, + Gemini, + Grok">⚙ Opções${[rc.aoColar !== false ? 'ao colar' : '', rc.gemini ? 'Gemini' : '', rc.grok ? 'Grok' : ''].filter(Boolean).length ? ' <small>· ' + [rc.aoColar !== false ? 'ao colar' : '', rc.gemini ? 'Gemini' : '', rc.grok ? 'Grok' : ''].filter(Boolean).join(', ') + '</small>' : ''} ${revOpcoesAbertas ? '▴' : '▾'}</button>
+<div class="pr-rod"><label title="Roda a revisão quando você clica em Liberar; nada é liberado sem o seu clique"><input type="checkbox" id="pr-auto" ${rc.noLiberar ? 'checked' : ''}> Revisar ao Liberar</label>
+<button class="pr-b sec" id="pr-cfg" title="Opções pouco usadas: revisar ao colar, parecer automático, + Gemini, frases de IA${[rc.aoColar !== false ? 'ao colar' : '', rc.parecerAuto !== false ? 'parecer' : '', rc.gemini ? '+ Gemini' : ''].filter(Boolean).length ? ' (ligadas: ' + [rc.aoColar !== false ? 'ao colar' : '', rc.parecerAuto !== false ? 'parecer' : '', rc.gemini ? '+ Gemini' : ''].filter(Boolean).join(', ') + ')' : ''}">⚙ Opções ${revOpcoesAbertas ? '▴' : '▾'}</button>
+<button class="pr-b sec" id="pr-com" title="Pedir outra revisão a um modelo mais forte (Opus, Fable ou Carbon) — só roda quando você escolhe">👑 Revisar com ${revComAberto ? '▴' : '▾'}</button>
+<button class="pr-b sec" id="pr-de-novo" title="Refaz a revisão inteira deste laudo">🔄 Revisar de novo</button>
+<button class="pr-b sec pr-legb" id="pr-leg" title="${LEGENDA_REV}">ⓘ</button>
+${revComAberto ? `<div class="pr-cfgbox">${[['opus', '🎓 Opus', 'Revisão sênior com Claude Opus 5.5 (mais lento e mais caro)'], ['fable', 'Fable', 'Claude Fable 5.2 (esforço médio), acima do Opus — ≈ 2× o custo do Opus, ~10–30 s'], ['carbon', 'Carbon', 'Gemini 4 Carbon (raciocínio médio) — o mais forte e o mais caro do Google; use só em laudo complexo, ~5–20 s']].map(([m, n, t]) => `<button class="pr-b sec" id="pr-${m}" ${r.ativos.includes(m) && (r.res[m] || !r.err[m]) ? 'disabled' : ''} title="${t}${r.ativos.includes(m) && (r.res[m] || !r.err[m]) ? ' — já rodou nesta revisão' : ''}">${n}</button>`).join('')}<small style="color:#94a3b8;align-self:center;">os achados entram na lista com o selo do modelo</small></div>` : ''}
 ${revOpcoesAbertas ? `<div class="pr-cfgbox"><label title="Revisa sozinho 3 s depois de colar/editar o laudo (laudo normal: só regras + Jev; com achado: IAs em segundo plano)"><input type="checkbox" id="pr-colar" ${rc.aoColar !== false ? 'checked' : ''}> Revisar ao colar</label>
-<label title="Quando 2 dos 3 modelos de triagem (Jev, Luna, Gemini Decision) acendem a mesma pergunta, o Gemini 4 Hydrogen (raciocínio médio) é chamado sozinho para dar o parecer: um achado por erro, com explicação. Laudo sem alarme não chama."><input type="checkbox" id="pr-parecer" ${rc.parecerAuto !== false ? 'checked' : ''}> Parecer do Argon se a triagem acender</label>
-<label title="Gemini 4 Hydrogen como revisor extra independente (API paga)"><input type="checkbox" id="pr-gemini" ${rc.gemini ? 'checked' : ''}> + Gemini</label>
-<label title="Grok 4.7 (xAI) como revisor extra independente — em teste"><input type="checkbox" id="pr-grok" ${rc.grok ? 'checked' : ''}> + Grok${grokSemChave ? ' <small>(sem chave)</small>' : ''}</label>
-<button class="pr-b sec" id="pr-res-ed" title="Frases que a IA redatora deixa no laudo: acrescentar frases suspeitas e ver as exceções (lista igual nos computadores com o login da Agenda)">✎ Frases de IA</button>${revResAberta ? htmlResLista() : ''}</div>` : ''}
+<label title="Quando 2 dos 3 modelos de triagem (Jev, Luna, Gemini Decision) acendem a mesma pergunta, o Gemini Helium (raciocínio médio) é chamado sozinho para dar o parecer: um achado por erro, com explicação. Laudo sem alarme não chama."><input type="checkbox" id="pr-parecer" ${rc.parecerAuto !== false ? 'checked' : ''}> Parecer do Gemini Helium se a triagem acender</label>
+<label title="Gemini Helium (raciocínio baixo) como revisor extra independente (API paga)"><input type="checkbox" id="pr-gemini" ${rc.gemini ? 'checked' : ''}> + Gemini</label>
 ${r.revisor === 'opus' ? '' : `<label title="Chama o Opus 5.5 sozinho em laudo extenso (> ${REV_EXTENSO} caracteres) ou quando as IAs discordam num item grave"><input type="checkbox" id="pr-opus-auto" ${rc.opusAuto ? 'checked' : ''}> Sênior automático</label>`}
-<span style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;"><button class="pr-b sec" id="pr-opus" ${r.ativos.includes('opus') ? 'disabled' : ''} title="Revisão sênior com Claude Opus 5.5 (mais lento e mais caro)">🎓 Sênior (Opus)</button><span class="pr-mst" title="Revisor MASTER (última instância) — só roda quando você clica; os achados entram na lista com o selo do modelo">👑 Master:${[['fable', 'Fable', 'Claude Fable 5.2 (esforço médio), acima do Opus — ≈ 2× o custo do Opus, ~10–30 s'], ['argon', 'Neon', 'Gemini 4 Neon (raciocínio médio) — segunda opinião de outra família de modelo, mais rápido e mais barato que o Carbon, ~5–20 s. Só sob pedido (substitui o Argon, descontinuado pelo Google em 15/12/2026)'], ['carbon', 'Carbon', 'Gemini 4 Carbon (raciocínio médio) — o mais forte e o mais caro do Google; use só em laudo complexo, ~5–20 s']].map(([m, n, t]) => `<button class="pr-b sec" id="pr-${m}" ${r.ativos.includes(m) && (r.res[m] || !r.err[m]) ? 'disabled' : ''} title="${t}">${n}</button>`).join('')}</span><button class="pr-b sec" id="pr-de-novo">🔄 Revisar novamente</button></span>
-<div class="pr-log">Vermelho = grave · borda dupla = mais de uma fonte · Jev = probabilidade de erro (0–1); “provável falso alarme” = só uma IA apontou e o Jev discorda. A IA pode errar: a decisão é sua.</div></div>`;
+<button class="pr-b sec" id="pr-res-ed" title="Frases que a IA redatora deixa no laudo: acrescentar frases suspeitas e ver as exceções (lista igual nos computadores com o login da Agenda)">✎ Frases de IA</button>${revResAberta ? htmlResLista() : ''}</div>` : ''}
+${revLegAberta ? `<div class="pr-log">${LEGENDA_REV}</div>` : ''}</div>`;
         p.querySelector('.pr-x:not(.pr-min)').onclick = fecharRevisao;
         p.querySelector('.pr-min').onclick = () => { r.min = true; renderRevisao(); };
         const ar = p.querySelector('#pr-alt-rev'); if (ar) ar.onclick = () => revisar(true);
@@ -6051,13 +6062,14 @@ ${r.revisor === 'opus' ? '' : `<label title="Chama o Opus 5.5 sozinho em laudo e
         };
         const oc = p.querySelector('#pr-colar'); if (oc) oc.onchange = e => { cfg.rev = Object.assign(revCfg(), { aoColar: e.target.checked }); saveCfg(); renderRevisao(); };
         const tf = p.querySelector('#pr-tri-full'); if (tf) tf.onclick = () => revisar(true, r.depois);
-        const ok = p.querySelector('#pr-grok'); if (ok) ok.onchange = e => { cfg.rev = Object.assign(revCfg(), { grok: e.target.checked }); saveCfg(); if (e.target.checked && !r.ativos.includes('grok')) { grokSemChave = false; rodarMotor(r, 'grok'); } renderRevisao(); };
         const poa = p.querySelector('#pr-opus-auto'); if (poa) poa.onchange = e => { cfg.rev = Object.assign(revCfg(), { opusAuto: e.target.checked }); saveCfg(); };
         p.querySelector('#pr-de-novo').onclick = () => revisar(true);
-        p.querySelector('#pr-opus').onclick = () => rodarOpus(r, 'pedido manual');
-        const pfb = p.querySelector('#pr-fable'); if (pfb) pfb.onclick = () => rodarMaster(r, 'fable');
-        const pag = p.querySelector('#pr-argon'); if (pag) pag.onclick = () => rodarMaster(r, 'argon');
-        const pcb = p.querySelector('#pr-carbon'); if (pcb) pcb.onclick = () => rodarMaster(r, 'carbon');
+        // v1.75.0: Opus, Fable e Carbon ficam dentro do menu "👑 Revisar com" (fecha ao escolher); ⓘ abre/fecha a legenda
+        p.querySelector('#pr-com').onclick = () => { revComAberto = !revComAberto; renderRevisao(); };
+        p.querySelector('#pr-leg').onclick = () => { revLegAberta = !revLegAberta; renderRevisao(); };
+        const pop = p.querySelector('#pr-opus'); if (pop) pop.onclick = () => { revComAberto = false; renderRevisao(); rodarOpus(r, 'pedido manual'); };
+        const pfb = p.querySelector('#pr-fable'); if (pfb) pfb.onclick = () => { revComAberto = false; renderRevisao(); rodarMaster(r, 'fable'); };
+        const pcb = p.querySelector('#pr-carbon'); if (pcb) pcb.onclick = () => { revComAberto = false; renderRevisao(); rodarMaster(r, 'carbon'); };
         // v1.52 — motivo dentro do próprio item ignorado (antes: uma barra só, no topo, que valia para o último ignorado e
         // se perdia ao ignorar o seguinte). Os motivos rápidos mudam conforme a categoria do achado (MOT_CAT). Tudo opcional:
         // liberar nunca espera motivo. Texto livre: mesma limpeza da v1.51 (3+ palavras em maiúsculas viram «…», 300 caracteres).
@@ -6144,7 +6156,7 @@ ${r.revisor === 'opus' ? '' : `<label title="Chama o Opus 5.5 sozinho em laudo e
         opus: { nome: 'Opus', fn: c => revOpus(c) },
         fable: { nome: 'Fable', fn: c => revFable(c) },
         argon: { nome: 'Neon', fn: c => revArgon(c) }, // v1.65.0: chave interna mantida; o modelo é o Gemini 4 Neon
-        parecer: { nome: 'Hydrogen', fn: c => revParecer(c) },
+        parecer: { nome: 'Helium', fn: c => revParecer(c) }, // v1.75.0: Gemini Helium (antes Hydrogen)
         carbon: { nome: 'Carbon', fn: c => revCarbon(c) },
         grok: { nome: 'Grok', fn: c => revGrok(c) }
     };
@@ -6236,6 +6248,7 @@ ${r.revisor === 'opus' ? '' : `<label title="Chama o Opus 5.5 sozinho em laudo e
         if (revAtual === r) renderRevisao();
     }
     let grokSemChave = false;
+    const GROK_NO_PAINEL = false; // v1.75.0: a caixinha "+ Grok" saiu do painel (sem achado registrado desde 12/11/2026); o motor fica no código, desligado
     function rodarMotor(r, m) {
         if (!r.ativos.includes(m)) r.ativos.push(m);
         delete r.err[m]; r.res[m] = null;
@@ -6417,7 +6430,7 @@ ${r.revisor === 'opus' ? '' : `<label title="Chama o Opus 5.5 sozinho em laudo e
             onda.push(decP.then(() => { if (rc.parecerAuto !== false && !r.ativos.includes('parecer') && triagemAcesa(r)) { r.parecerAuto = true; return rodarMotor(r, 'parecer'); } }));
             // v1.45: Grok demora 4–47 s (mediana ~16 s; Opus ~4 s) → corre em paralelo, mas a revisão espera por ele no máximo GROK_ESPERA_MS
             // depois dos outros; se chegar mais tarde, os achados dele entram no painel quando chegarem
-            const grokP = rc.grok && !grokSemChave ? rodarMotor(r, 'grok').then(async () => { if (r.grokTarde) { await revJevJuiz(r); if (revAtual === r) renderRevisao(); } }) : null;
+            const grokP = GROK_NO_PAINEL && rc.grok && !grokSemChave ? rodarMotor(r, 'grok').then(async () => { if (r.grokTarde) { await revJevJuiz(r); if (revAtual === r) renderRevisao(); } }) : null;
             if (rc.gemini) onda.push(rodarMotor(r, 'gemini')); // v1.28.1: ligado por padrão (API paga)
             if (rc.opusAuto && r.revisor !== 'opus' && c.texto.length > REV_EXTENSO) { r.motivoOpus = `laudo extenso (${c.texto.length} caracteres)`; onda.push(rodarMotor(r, 'opus')); }
             await Promise.all(onda);
@@ -7008,7 +7021,7 @@ ${r.revisor === 'opus' ? '' : `<label title="Chama o Opus 5.5 sozinho em laudo e
         b.type = 'button';
         b.className = 'v-btn v-btn--text theme--dark v-size--small pp-rev-btn';
         b.innerHTML = '<span class="v-btn__content">🛡 Rev.</span>';
-        b.title = 'Revisão do laudo: regras fixas + Jev + IA (Claude Opus ou Sonnet, Gemini 4 Hydrogen, Grok). Revisa sozinho ao colar e ao Liberar; laudo normal não chama as IAs. ✍ Corrigir só altera o laudo ao clicar Aplicar (Ctrl+Z desfaz).';
+        b.title = 'Revisão do laudo: regras fixas + Jev + IA (Claude Opus ou Sonnet, Gemini Helium). Revisa sozinho ao colar e ao Liberar; laudo normal não chama as IAs. ✍ Corrigir só altera o laudo ao clicar Aplicar (Ctrl+Z desfaz).';
         b.addEventListener('mousedown', e => e.preventDefault());
         b.onclick = e => { e.stopPropagation(); abrirRevisao(); };
         const calc = tb.querySelector(':scope > .pp-calc-laudo');
@@ -8067,5 +8080,5 @@ ${BLOCKS.map(([k, n, d]) => `<label class="pp-tog"><input type="checkbox" data-b
     })('PACS Plus', 'https://raw.githubusercontent.com/Gaspar-Radio/pacs-plus/main/pacs-plus.user.js');
 
     if (window.__PP_TEST__) window.__PP_TEST__.api = { revJev, graveDe, eaPintar, eaTesteSet: (linhas, dia) => { eaLinhas = linhas; eaDia = dia; eaOk = true; eaEm = Date.now(); }, eaHoje, alMotivo, alEstado, alAtualizar, alTick, alRotulo, alGuarda, alPintarNovos, alGet: () => ({ arr: alArr, em: alEm, sig: alSig, falhas: alFalhas, prox: alProx, mudouEm: alMudouEm, novos: [...alNovos], mot: alMot }), alSet: o => { if ('uso' in o) alUso = o.uso; if ('em' in o) alEm = o.em; if ('prox' in o) alProx = o.prox; if ('falhas' in o) alFalhas = o.falhas; if ('mudouEm' in o) alMudouEm = o.mudouEm; }, crAplicar, crGrupoDoExame, regraDe, motivosDe, htmlFalta, FALTA_CATS, revMensagem, revSistema, contextoAtendimento, JUIZ_SEM, REV_VERSAO, residuoIA, resLista, resSalvar, resExcecaoAdd, resNuvemBaixar, resVigiar, resProposta, RES_KEY, RES_MOT_EXC, conferenciaRapida, crLista, crLimpar, crTick, CR_PADRAO, CR_KEY, quemLiberou, selosLista, clsPainel, lpSecMarcas, lpPickLista, lpmDeLinha, lpAbrirForm, lpTelaHtml, refsDoExame, meuUsuCodigo, lpTesteSet: (r, k, t) => { if (r) lpRows = r; if (k) lpMarcas = k; if (t !== undefined) lpTela = t; }, tgEnviar, tgServidor, chegMsg, chegProcessar, chegPrimeiro, flClassificar, flCabecalho, flMenu, flLimpar, flPagina, ocultarLinhasLista, lpPainel, lpResumir, flGet: () => ({ ex: flEx, sit: flSit, stat: flStat, pac: flPac }), flSet: (e, t) => { flEx = new Set(e || []); flSit = new Set(t || []); }, revJev, triagemAcesa, revisar, hiAtualizar, hiPares, hiSerPedir, hlSerPedir, hlPintarSeries, hlAplicarFiltro, refsServico, MOT_CAT, serIconesLista, serBuscar, serPedirGrupo, hlAbrir, histAcoes, pintarHistAcoes, hlPintarContagens, ppBalaoNum, radiantPronto, regrasLaudo, juntarAchados, chegCiclo, chegEstado, chegHist, chegJanelas, proximaJanela, iniciais, usCurto, chegTestePaciente, urgCiclo, urgProcessar, urgTick, urgEstado, urgSalvar, urgBanner, urgMsg, aplicarPrazosLista, naEscalaData, tcEhMeu, urgLer, get cfg() { return cfg; }, saveCfg, loadCfg: () => recarregarCfg(),
-        comBotoesLaudo, revCarbon, serLer, serVelho, serVis, serMem, revGemini, revArgon, rodarMaster, geminiNome, renderRevisao, hashTxt, revVigiar, conferenciaRapida, agendarConferencia, aplicarTrocas, achadoResolvido, conferirAplicadas, pendencias, achadosAtuais, chaveAchado, pedidoOpus, corrigirIA, enviarPedido, pedirCorrecao, revFable, cronometroLeve, slaFaixa, get revAtual() { return revAtual; }, set revAtual(v) { revAtual = v; } };
+        comBotoesLaudo, revCarbon, revParecer, serLer, serVelho, serVis, serMem, revGemini, revArgon, rodarMaster, geminiNome, renderRevisao, hashTxt, revVigiar, conferenciaRapida, agendarConferencia, aplicarTrocas, achadoResolvido, conferirAplicadas, pendencias, achadosAtuais, chaveAchado, pedidoOpus, corrigirIA, enviarPedido, pedirCorrecao, revFable, cronometroLeve, slaFaixa, get revAtual() { return revAtual; }, set revAtual(v) { revAtual = v; } };
 })();
