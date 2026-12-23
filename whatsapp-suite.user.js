@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WhatsApp Web - Reescrever (Gaspar)
 // @namespace    gaspar.rad
-// @version      1.16.1
+// @version      1.17.0
 // @description  Reescreve o rascunho com Gemini usando o contexto da conversa (Alt+R) e transcreve áudios com botão em cada mensagem (Alt+T = último tocado). Também: barra de conversas ajustável (largura/zoom/ocultar), limpeza de botões, fixados ilimitados, esconder elementos e privacidade com opções separadas: invisível, digitando, gravando, leitura e desfoque (Alt+S). Nunca envia sozinho.
 // @match        https://web.whatsapp.com/*
 // @updateURL    https://raw.githubusercontent.com/Gaspar-Radio/pacs-plus/main/whatsapp-suite.user.js
@@ -1847,7 +1847,7 @@ Regras obrigatórias:
 
       sec('Mensagens e áudios guardados'),
       chk('Guardar as transcrições de áudio (neste computador e na nuvem, 90 dias) — cada áudio é transcrito uma vez só', () => trLigado(), v => GM_setValue('tr_guardar', !!v)),
-      chk('Recuperar mensagens apagadas (só na memória da aba)', () => ui.antiDelete !== false, v => { ui.antiDelete = v; saveUi(); }),
+      chk('Recuperar mensagens apagadas (desta aba e da Ponte WA)', () => ui.antiDelete !== false, v => { ui.antiDelete = v; saveUi(); }),
 
       sec('Sincronizar os 3 computadores (Supabase)'),
       syncSettingsBox(),
@@ -2114,6 +2114,37 @@ Regras obrigatórias:
     if (deletedLog.some(d => d.chat === item.chat && d.text === item.text)) return;
     deletedLog.unshift(item); if (deletedLog.length > 100) deletedLog.pop();
   }
+  // v1.17: apagadas guardadas pelo conector (nuvem, 90 dias) — aparecem em qualquer computador sincronizado
+  const delNuvem = { itens: [], porChave: new Map(), at: 0, busy: false, erro: '' };
+  const delTipo = { image: '📷 Foto', video: '🎬 Vídeo', audio: '🎤 Áudio', voice: '🎤 Áudio', ptt: '🎤 Áudio', document: '📄 Documento', sticker: 'Figurinha', location: '📍 Localização', contact: '👤 Contato', poll: '📊 Enquete' };
+  async function delCarregar(forcar) {
+    if (!ui.antiDelete || !getSb() || delNuvem.busy || (!forcar && Date.now() - delNuvem.at < 60e3)) return;
+    delNuvem.busy = true; delNuvem.at = Date.now();
+    try {
+      const r = await sbReq('GET', '/rest/v1/wa_apagadas?select=msg_chave,conversa,grupo,autor,tipo,texto,enviada_em,apagada_em,arquivo,arquivo_mime,arquivo_nome,arquivo_kb&order=apagada_em.desc&limit=200', null, await sbToken());
+      if (r.status !== 200 || !Array.isArray(r.json)) throw new Error('leitura ' + r.status);
+      delNuvem.itens = r.json; delNuvem.porChave = new Map(r.json.map(x => [x.msg_chave, x])); delNuvem.erro = '';
+    } catch (e) { delNuvem.erro = e.message || 'falha'; }
+    delNuvem.busy = false;
+  }
+  function delArquivoBtn(d) {
+    const box = el('div', {});
+    if (!d.arquivo) { if (delTipo[d.tipo] && !d.texto) box.append(el('div', { cls: 'gz-note', text: 'O arquivo não tinha sido guardado antes de ser apagado.' })); return box; }
+    const b = el('button', { cls: 'gz-b', style: 'margin-top:4px', text: 'Abrir ' + (delTipo[d.tipo] || 'arquivo') + (d.arquivo_kb ? ` (${d.arquivo_kb} KB)` : ''), onclick: async () => {
+      b.disabled = true;
+      try {
+        const sb = getSb(), tok = await sbToken();
+        const blob = await new Promise((ok, no) => GM_xmlhttpRequest({ method: 'GET', url: sb.url.replace(/\/+$/, '') + '/storage/v1/object/authenticated/wa-apagadas/' + d.arquivo, responseType: 'blob', timeout: 60000,
+          headers: { apikey: sb.key, Authorization: 'Bearer ' + tok }, onload: r => (r.status === 200 ? ok(r.response) : no(new Error('arquivo ' + r.status))), onerror: () => no(new Error('sem conexão')), ontimeout: () => no(new Error('demorou demais')) }));
+        const mime = d.arquivo_mime || 'application/octet-stream', url = URL.createObjectURL(new Blob([blob], { type: mime }));
+        const st = 'max-width:100%;max-height:320px;margin-top:4px;display:block';
+        b.replaceWith(mime.startsWith('image/') ? el('img', { src: url, style: st }) : mime.startsWith('audio/') ? el('audio', { src: url, controls: '', style: 'width:100%;margin-top:4px' })
+          : mime.startsWith('video/') ? el('video', { src: url, controls: '', style: st }) : el('a', { href: url, download: d.arquivo_nome || 'arquivo', text: '⬇ Salvar ' + (d.arquivo_nome || 'arquivo'), style: 'color:#53bdeb;display:block;margin-top:4px' }));
+      } catch (e) { b.disabled = false; toast('Não consegui abrir: ' + e.message, 4000); }
+    } });
+    box.append(b); return box;
+  }
+  const delDaNuvem = id => { for (const p of String(id).split('_')) { const x = delNuvem.porChave.get(p); if (x) return x; } return null; };
   function whoOf(r) {
     const id = r.getAttribute('data-id') || '';
     if (id.startsWith('true_')) return 'Eu';
@@ -2138,6 +2169,11 @@ Regras obrigatórias:
             el('div', { cls: 'gz-tr-h' }, el('span', { text: '🗑️ Mensagem apagada — texto original' })),
             el('div', { text: c.text })));
           logDeleted({ chat: c.chat, who: c.who, text: c.text, at: Date.now() });
+        } else if (!c && !r.querySelector(':scope > .gz-del')) {
+          const d = delDaNuvem(id);
+          if (d) r.append(el('div', { cls: 'gz-tr gz-del' },
+            el('div', { cls: 'gz-tr-h' }, el('span', { text: '🗑️ Mensagem apagada — recuperada pela Ponte WA' })), d.texto ? el('div', { text: d.texto }) : null, delArquivoBtn(d)));
+          else if (!id.startsWith('true_')) delCarregar(false);
         }
       }
     }
@@ -2250,7 +2286,21 @@ Regras obrigatórias:
   function renderDelTab(body) {
     body.textContent = '';
     body.append(chkInline('Guardar mensagens para recuperar apagadas', () => ui.antiDelete, v => { ui.antiDelete = v; saveUi(); }));
-    body.append(el('div', { cls: 'gz-note', text: 'Funciona com mensagens que apareceram na tela (conversa aberta ou prévia na lista) enquanto esta aba estava aberta. Nada é gravado no disco: fechou a aba, apagou.' }));
+    const nu = el('div', {});
+    const desenhar = () => {
+      nu.textContent = '';
+      nu.append(el('div', { cls: 'gz-sec', text: 'Recuperadas pela Ponte WA (90 dias)' }));
+      if (!getSb()) return nu.append(el('div', { cls: 'gz-note', text: 'Conecte a sincronização em Ajustes (Alt+S) para ver aqui.' }));
+      if (delNuvem.erro) nu.append(el('div', { cls: 'gz-note', text: '⚠️ Não consegui ler a nuvem: ' + delNuvem.erro }));
+      if (!delNuvem.itens.length && !delNuvem.erro) nu.append(el('div', { cls: 'gz-note', text: 'Nenhuma mensagem apagada guardada ainda (ou carregando).' }));
+      for (const d of delNuvem.itens) nu.append(el('div', { cls: 'gz-del-i' },
+        el('small', { text: `Apagada ${new Date(d.apagada_em).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })} · ${d.conversa || '?'}${d.grupo && d.autor ? ' · ' + d.autor : ''}${delTipo[d.tipo] ? ' · ' + delTipo[d.tipo] : ''}` }),
+        d.texto ? el('div', { text: d.texto }) : null, delArquivoBtn(d),
+        d.conversa ? el('button', { cls: 'gz-b', style: 'margin-top:4px', text: 'Abrir conversa', onclick: () => { close(); openChat(d.conversa); } }) : null));
+    };
+    desenhar(); body.append(nu);
+    delCarregar(true).then(() => { if (nu.isConnected) desenhar(); });
+    body.append(el('div', { cls: 'gz-sec', text: 'Vistas nesta aba' }), el('div', { cls: 'gz-note', text: 'O que apareceu na tela enquanto esta aba estava aberta. Some ao fechar a aba.' }));
     if (!deletedLog.length) body.append(el('div', { cls: 'gz-note', style: 'margin-top:8px', text: 'Nenhuma mensagem apagada detectada nesta sessão.' }));
     for (const d of deletedLog) body.append(el('div', { cls: 'gz-del-i' },
       el('small', { text: `${hm(new Date(d.at))} · ${d.chat || '?'}${d.who ? ' · ' + d.who : ''}${d.preview ? ' · (pela prévia da lista)' : ''}` }),
