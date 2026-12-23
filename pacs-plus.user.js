@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PACS LADI - Plus (visual, pesquisa e calculadoras)
 // @namespace    http://tampermonkey.net/
-// @version      1.77.0
+// @version      1.78.0
 // @description  Substitui o Stylus, o “AM2 - Otimizar textos e colunas” e o “AM2 - Recolher painel de série única” por ajustes liga/desliga que localizam colunas e campos pelo NOME (não pela posição), + pesquisa rápida (Radiopaedia, e-Anatomy, Radiology Assistant…), links rápidos, calculadoras radiológicas, monitor de TC urgente e aviso de chegada do 1º paciente de US (ntfy).
 // @author       Dr. Gabriel Gaspar
 // @match        *://pacs.ladi.org.br/*
@@ -4154,6 +4154,25 @@ ${cr.obs ? `<div class="pr-obs">${cr.hist ? 'IA: ' : ''}${esc(cr.obs)}</div>` : 
             comOk.set(exa, ok); return ok;
         } catch (e) { comOk.delete(exa); return false; }
     }
+    // v1.78 (pedido do usuário 23/12/2026) — comunicado já feito não é gerado de novo ao clicar: abre o que ficou guardado no comentário
+    // do exame (vale para qualquer computador); gerar outro só no botão "🔄 Gerar novo". Lança erro se não der para ler (não gera às cegas).
+    async function comSalvo(exa) {
+        const r = await comPrazo(fetch('/backend/api/exame/' + exa + '/comentario', { headers: { 'x-access-token': localStorage.getItem('lwtoken') || '' } }), 15000);
+        if (!r.ok) throw new Error('PACS ' + r.status);
+        const d = await r.json();
+        const l = ((Array.isArray(d) ? d : d.rows) || []).map(x => comSalvoLer(x.acao_comentario)).filter(Boolean);
+        if (l.length) { comOk.set(Number(exa), true); comOk.set(String(exa), true); }
+        return l.length ? Object.assign(l.reduce((a, b) => b.ordem >= a.ordem ? b : a), { total: l.length }) : null;
+    }
+    // Puro: comentário → { quando, ordem, msg } (1.78: mensagem inteira) ou { quando, ordem, achado } (até a 1.77: só o achado)
+    function comSalvoLer(t) {
+        t = String(t == null ? '' : t);
+        if (!t.startsWith(COM_PREFIXO)) return null;
+        t = t.replace(/<br\s*\/?>/gi, '\n').replace(/\r\n?/g, '\n');
+        const m = t.match(/ em (\d{2})\/(\d{2})\/(\d{4}) às (\d{2}:\d{2})\.?/), corpo = m ? t.slice(m.index + m[0].length).trim() : t.slice(COM_PREFIXO.length).trim();
+        const o = { quando: m ? `${m[1]}/${m[2]}/${m[3]} às ${m[4]}` : '', ordem: m ? m[3] + m[2] + m[1] + m[4] : '' };
+        return /^Achado:/.test(corpo) || !corpo ? Object.assign(o, { achado: corpo.replace(/^Achado:\s*/, '') }) : Object.assign(o, { msg: corpo });
+    }
     // v1.77 (pedido do usuário 23/12/2026) — quem escreve o comunicado é a IA, lendo o laudo inteiro: GPT Astra 6.3 (esforço baixo);
     // se falhar, Claude Opus 5.6; se os dois falharem, a impressão INTEIRA do laudo, com aviso na janela. A IA devolve só os campos;
     // nome, prontuário, data e o *negrito* do WhatsApp são montados aqui (nome e prontuário não vão para a IA).
@@ -4227,53 +4246,83 @@ Regras:
     const COM_CSS = `#pp-com{position:fixed;z-index:10000003;top:6%;left:50%;transform:translateX(-50%);width:640px;max-width:94vw;background:#0f172a;color:#e5e7eb;border:1px solid #334155;border-radius:12px;box-shadow:0 20px 50px rgba(0,0,0,.6);padding:14px;font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
 #pp-com h3{margin:0 0 8px;font-size:15px} #pp-com textarea{width:100%;min-height:min(420px,58vh);resize:vertical;background:#111827;color:#e5e7eb;border:1px solid #475569;border-radius:8px;padding:8px;font:13px/1.45 inherit;box-sizing:border-box}
 #pp-com .pc-b{display:flex;gap:8px;justify-content:flex-end;margin-top:10px} #pp-com button{border:0;border-radius:7px;padding:6px 12px;font-weight:700;cursor:pointer;color:#fff;background:#334155}
-#pp-com button.pc-ok{background:#15803d} #pp-com .pc-st{margin-top:6px;font-size:12px;color:#94a3b8}`;
+#pp-com button.pc-ok{background:#15803d} #pp-com button[hidden]{display:none} #pp-com button:disabled{opacity:.5;cursor:default} #pp-com #pc-novo{margin-right:auto} #pp-com .pc-st{margin-top:6px;font-size:12px;color:#94a3b8}`;
     async function abrirComunicacao(exa, fonte) {
         setCss('pp-com-css', COM_CSS);
         let w = document.getElementById('pp-com'); if (w) w.remove();
         w = document.createElement('div'); w.id = 'pp-com';
-        w.innerHTML = '<h3>📣 Comunicação de achado crítico</h3><textarea id="pc-txt">Gerando a mensagem…</textarea><div class="pc-st" id="pc-st">A IA está lendo o laudo…</div><div class="pc-b"><button id="pc-x">Fechar</button><button class="pc-ok" id="pc-cp" disabled>📋 Copiar</button></div>';
+        w.innerHTML = '<h3>📣 Comunicação de achado crítico</h3><textarea id="pc-txt">Abrindo…</textarea><div class="pc-st" id="pc-st">Verificando se já existe comunicado…</div><div class="pc-b"><button id="pc-novo" hidden title="A IA lê o laudo e escreve outro comunicado; o anterior continua nos comentários do exame">🔄 Gerar novo</button><button id="pc-x">Fechar</button><button class="pc-ok" id="pc-cp" disabled>📋 Copiar</button></div>';
         document.body.appendChild(w);
         const $ = q => w.querySelector(q);
         $('#pc-x').onclick = () => w.remove();
-        try {
-            let ex, texto;
-            if (fonte === 'laudo') { const vm = laudoComp(); ex = vm && vm.exame; const c = contextoLaudo(); texto = c ? c.texto : ''; exa = ex && ex.exa_codigo; }
-            else { ex = await comExameApi(exa); texto = htmlParaTexto((ex.laudo && ex.laudo.lau_laudo) || ''); }
-            if (!ex) throw new Error('exame não encontrado');
-            const exame = String((ex.tipoexame && ex.tipoexame.tpe_descricao) || '');
-            if (String(texto || '').trim().length < 30) throw new Error('o laudo está vazio');
-            const liberado = String(ex.exa_situacao || '').toUpperCase() === 'LIBERADO';
-            const c = await comRedigir(texto, exame);
-            if (!w.isConnected) return; // janela fechada enquanto a IA escrevia
-            if (c.sem_critico) { $('#pc-txt').value = ''; $('#pc-st').textContent = `⚠ ${c.quem}: não encontrei achado crítico neste laudo. Se discordar, escreva o comunicado aqui e copie.`; }
-            else {
-                $('#pc-txt').value = comMensagem(Object.assign({}, c, { paciente: String((ex.paciente && ex.paciente.pac_nome) || ''), pront: (ex.paciente && ex.paciente.pac_his_prontuario) || '', atend: ex.exa_his_atendimento || '', exame: c.exame || exame.replace(/\s+/g, ' ').trim(), data: comDataBR(ex.exa_data), liberado }));
-                const av = [];
-                if (!c.quem) av.push('⚠ A IA não respondeu: o texto é a impressão do laudo, sem resumo (' + c.erros.join(' · ') + ').');
-                else av.push(`Escrito por ${c.quem} a partir do laudo — confira antes de copiar.`);
-                if (c.recomendacao && !c.recomendacao_no_laudo) av.push('⚠ A recomendação foi sugerida pela IA; não está no laudo. Apague se não quiser.');
-                if (!liberado) av.push('O laudo ainda não está liberado.');
-                $('#pc-st').innerHTML = av.map(t => `<div>${esc(t)}</div>`).join('');
+        const st = l => { $('#pc-st').innerHTML = l.map(t => `<div>${esc(t)}</div>`).join(''); };
+        let ex, texto, guardado = null; // guardado = texto exatamente como está no comentário (copiar sem mudar não registra de novo)
+        const montar = o => comMensagem(Object.assign({}, o, { paciente: String((ex.paciente && ex.paciente.pac_nome) || ''), pront: (ex.paciente && ex.paciente.pac_his_prontuario) || '', atend: ex.exa_his_atendimento || '',
+            exame: o.exame || String((ex.tipoexame && ex.tipoexame.tpe_descricao) || '').replace(/\s+/g, ' ').trim(), data: comDataBR(ex.exa_data), liberado: String(ex.exa_situacao || '').toUpperCase() === 'LIBERADO' }));
+        const gerar = async () => {
+            const antes = $('#pc-txt').value, stAntes = $('#pc-st').innerHTML;
+            $('#pc-cp').disabled = $('#pc-novo').disabled = true;
+            $('#pc-txt').value = 'Gerando a mensagem…'; st(['A IA está lendo o laudo…']);
+            try {
+                if (String(texto || '').trim().length < 30) throw new Error('o laudo está vazio');
+                const c = await comRedigir(texto, String((ex.tipoexame && ex.tipoexame.tpe_descricao) || ''));
+                if (!w.isConnected) return; // janela fechada enquanto a IA escrevia
+                if (c.sem_critico) { $('#pc-txt').value = ''; st([`⚠ ${c.quem}: não encontrei achado crítico neste laudo. Se discordar, escreva o comunicado aqui e copie.`]); }
+                else {
+                    $('#pc-txt').value = montar(c);
+                    const av = [];
+                    if (!c.quem) av.push('⚠ A IA não respondeu: o texto é a impressão do laudo, sem resumo (' + c.erros.join(' · ') + ').');
+                    else av.push(`Escrito por ${c.quem} a partir do laudo — confira antes de copiar.`);
+                    if (c.recomendacao && !c.recomendacao_no_laudo) av.push('⚠ A recomendação foi sugerida pela IA; não está no laudo. Apague se não quiser.');
+                    if (String(ex.exa_situacao || '').toUpperCase() !== 'LIBERADO') av.push('O laudo ainda não está liberado.');
+                    st(av);
+                }
+                guardado = null;
+                $('#pc-cp').disabled = false;
+            } catch (e) {
+                if (guardado != null) { $('#pc-txt').value = antes; $('#pc-st').innerHTML = stAntes; $('#pc-cp').disabled = false; $('#pc-st').insertAdjacentHTML('beforeend', `<div>⚠ Não consegui gerar outro: ${esc(e.message)}. O anterior foi mantido.</div>`); }
+                else { $('#pc-txt').value = ''; st(['Não consegui montar a mensagem: ' + e.message]); }
             }
-            $('#pc-cp').disabled = false;
-        } catch (e) { $('#pc-txt').value = ''; $('#pc-st').textContent = 'Não consegui montar a mensagem: ' + e.message; return; }
+            $('#pc-novo').disabled = false;
+        };
+        $('#pc-novo').onclick = () => gerar();
         $('#pc-cp').onclick = async () => {
             const msg = $('#pc-txt').value;
             if (!msg.trim()) return;
             try { await navigator.clipboard.writeText(msg); } catch (e) { $('#pc-txt').select(); document.execCommand('copy'); }
+            if (msg === guardado) { st(['✓ Copiado. Já estava registrado nos comentários do exame. Cole no WhatsApp.']); return; }
             const d = new Date(), quando = `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}/${d.getFullYear()} às ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-            const linhaAchado = comParaRegistro(msg);
+            $('#pc-cp').disabled = $('#pc-novo').disabled = true; // clique duplo não registra duas vezes
             try {
                 const gravar = t => fetch('/backend/api/exame/comentario', { method: 'POST', headers: { 'x-access-token': localStorage.getItem('lwtoken') || '', 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ exa_codigo: Number(exa), acao_tipo: 'COMENTARIO', acao_comentario: `${COM_PREFIXO} enviada via WhatsApp em ${quando}.${t ? ' Achado: ' + t : ''}` }) });
-                let r = await gravar(linhaAchado);
-                if (!r.ok && linhaAchado.length > 220) r = await gravar(linhaAchado.slice(0, 220).replace(/\s+\S*$/, '') + '…'); // o PACS pode limitar o tamanho do comentário
+                    body: JSON.stringify({ exa_codigo: Number(exa), acao_tipo: 'COMENTARIO', acao_comentario: `${COM_PREFIXO} enviada via WhatsApp em ${quando}.${t}` }) });
+                let r = await gravar('\n\n' + msg.trim()), curto = false;
+                if (!r.ok) { curto = true; const l = comParaRegistro(msg); r = await gravar(l ? ' Achado: ' + (l.length > 220 ? l.slice(0, 220).replace(/\s+\S*$/, '') + '…' : l) : ''); } // o PACS pode limitar o tamanho do comentário
                 if (!r.ok) throw new Error('HTTP ' + r.status);
-                comOk.set(Number(exa), true); comOk.set(String(exa), true);
-                $('#pc-st').textContent = `✓ Copiado. Registrado nos comentários do exame (${quando}). Cole no WhatsApp.`;
-            } catch (e) { $('#pc-st').textContent = '✓ Copiado. ⚠ Não consegui registrar nos comentários (' + e.message + ').'; }
+                guardado = msg; comOk.set(Number(exa), true); comOk.set(String(exa), true);
+                // confere se o PACS guardou o texto inteiro (nada de corte silencioso)
+                if (!curto) { try { const g = await comSalvo(exa); curto = !!g && (g.msg || '').replace(/\s+/g, '').length < msg.replace(/\s+/g, '').length; } catch (e) { /* já registrado */ } }
+                st([`✓ Copiado. Registrado nos comentários do exame (${quando}). Cole no WhatsApp.`].concat(curto ? ['⚠ O PACS não guardou o texto inteiro: ao reabrir, ele pode aparecer resumido.'] : []));
+                $('#pc-novo').hidden = false;
+            } catch (e) { st(['✓ Copiado. ⚠ Não consegui registrar nos comentários (' + e.message + ').']); }
+            $('#pc-cp').disabled = $('#pc-novo').disabled = false;
         };
+        try {
+            if (fonte === 'laudo') { const vm = laudoComp(); ex = vm && vm.exame; const c = contextoLaudo(); texto = c ? c.texto : ''; exa = ex && ex.exa_codigo; }
+            else { ex = await comExameApi(exa); texto = htmlParaTexto((ex.laudo && ex.laudo.lau_laudo) || ''); }
+            if (!ex) throw new Error('exame não encontrado');
+        } catch (e) { $('#pc-txt').value = ''; st(['Não consegui montar a mensagem: ' + e.message]); return; }
+        let g = null;
+        try { g = await comSalvo(exa); }
+        catch (e) { // sem saber se já existe, não gera sozinho
+            $('#pc-txt').value = ''; st([`⚠ Não consegui verificar se já existe comunicado (${e.message}). Clique em "Gerar novo" se quiser criar um agora.`]); $('#pc-novo').hidden = false; return;
+        }
+        if (!w.isConnected) return;
+        if (!g) { await gerar(); return; }
+        guardado = g.msg || montar({ achado: g.achado });
+        $('#pc-txt').value = guardado; $('#pc-cp').disabled = false; $('#pc-novo').hidden = false;
+        st([`📣✓ Comunicado já registrado${g.quando ? ' em ' + g.quando : ''}${g.total > 1 ? ` (o mais recente de ${g.total})` : ''}. Nada foi gerado de novo.`]
+            .concat(g.msg ? [] : ['Feito numa versão anterior, que guardava só o achado: por isso o texto aparece sem os negritos e parágrafos originais.']));
     }
     // =====================================================================
     // 3H2. 💬 COMENTÁRIO RÁPIDO (v1.66.0, pedido do usuário 04/12/2026) // [CR-INI]
@@ -4623,7 +4672,7 @@ html body .v-dialog__content .row.pp-rodape.pp-rodape.pp-rodape > .v-btn.v-btn.p
             b.dataset.exa = exa;
             const html = `<span class="v-btn__content" style="font-size:14px">${ok ? '📣✓' : '📣'}</span>`;
             if (b.innerHTML !== html) b.innerHTML = html;
-            b.title = ok ? 'Comunicação de achado crítico já registrada — gerar de novo' : 'Gerar comunicação de achado crítico (WhatsApp)';
+            b.title = ok ? 'Comunicado de achado crítico já registrado — clique para ver, copiar ou gerar outro' : 'Gerar comunicação de achado crítico (WhatsApp)';
             b.style.cssText = ok ? 'color:#4ade80 !important;filter:none' : 'color:#94a3b8 !important';
         });
     }
@@ -8179,5 +8228,5 @@ ${BLOCKS.map(([k, n, d]) => `<label class="pp-tog"><input type="checkbox" data-b
     })('PACS Plus', 'https://raw.githubusercontent.com/Gaspar-Radio/pacs-plus/main/pacs-plus.user.js');
 
     if (window.__PP_TEST__) window.__PP_TEST__.api = { revJev, graveDe, eaPintar, eaTesteSet: (linhas, dia) => { eaLinhas = linhas; eaDia = dia; eaOk = true; eaEm = Date.now(); }, eaHoje, alMotivo, alEstado, alAtualizar, alTick, alRotulo, alGuarda, alPintarNovos, alGet: () => ({ arr: alArr, em: alEm, sig: alSig, falhas: alFalhas, prox: alProx, mudouEm: alMudouEm, novos: [...alNovos], mot: alMot }), alSet: o => { if ('uso' in o) alUso = o.uso; if ('em' in o) alEm = o.em; if ('prox' in o) alProx = o.prox; if ('falhas' in o) alFalhas = o.falhas; if ('mudouEm' in o) alMudouEm = o.mudouEm; }, crAplicar, crGrupoDoExame, regraDe, motivosDe, htmlFalta, FALTA_CATS, revMensagem, revSistema, contextoAtendimento, JUIZ_SEM, REV_VERSAO, residuoIA, resLista, resSalvar, resExcecaoAdd, resNuvemBaixar, resVigiar, resProposta, RES_KEY, RES_MOT_EXC, conferenciaRapida, crLista, crLimpar, crTick, CR_PADRAO, CR_KEY, quemLiberou, selosLista, clsPainel, lpSecMarcas, lpPickLista, lpmDeLinha, lpAbrirForm, lpTelaHtml, refsDoExame, meuUsuCodigo, lpTesteSet: (r, k, t) => { if (r) lpRows = r; if (k) lpMarcas = k; if (t !== undefined) lpTela = t; }, tgEnviar, tgServidor, chegMsg, chegProcessar, chegPrimeiro, flClassificar, flCabecalho, flMenu, flLimpar, flPagina, ocultarLinhasLista, lpPainel, lpResumir, flGet: () => ({ ex: flEx, sit: flSit, stat: flStat, pac: flPac }), flSet: (e, t) => { flEx = new Set(e || []); flSit = new Set(t || []); }, revJev, triagemAcesa, revisar, hiAtualizar, hiPares, hiSerPedir, hlSerPedir, hlPintarSeries, hlAplicarFiltro, refsServico, MOT_CAT, serIconesLista, serBuscar, serPedirGrupo, hlAbrir, histAcoes, pintarHistAcoes, hlPintarContagens, ppBalaoNum, radiantPronto, regrasLaudo, juntarAchados, chegCiclo, chegEstado, chegHist, chegJanelas, proximaJanela, iniciais, usCurto, chegTestePaciente, urgCiclo, urgProcessar, urgTick, urgEstado, urgSalvar, urgBanner, urgMsg, aplicarPrazosLista, naEscalaData, tcEhMeu, urgLer, get cfg() { return cfg; }, saveCfg, loadCfg: () => recarregarCfg(),
-        comBotoesLaudo, abrirComunicacao, comRedigir, comMensagem, comParaRegistro, comImpressao, comNome, COM_SIS, COM_SCHEMA, revOpus, revAstra, revCarbon, revParecer, serLer, serVelho, serVis, serMem, revGemini, revArgon, rodarMaster, geminiNome, renderRevisao, hashTxt, revVigiar, conferenciaRapida, agendarConferencia, aplicarTrocas, achadoResolvido, conferirAplicadas, pendencias, achadosAtuais, chaveAchado, pedidoOpus, corrigirIA, enviarPedido, pedirCorrecao, revFable, cronometroLeve, slaFaixa, get revAtual() { return revAtual; }, set revAtual(v) { revAtual = v; } };
+        comBotoesLaudo, abrirComunicacao, comRedigir, comMensagem, comParaRegistro, comSalvoLer, comImpressao, comNome, COM_SIS, COM_SCHEMA, revOpus, revAstra, revCarbon, revParecer, serLer, serVelho, serVis, serMem, revGemini, revArgon, rodarMaster, geminiNome, renderRevisao, hashTxt, revVigiar, conferenciaRapida, agendarConferencia, aplicarTrocas, achadoResolvido, conferirAplicadas, pendencias, achadosAtuais, chaveAchado, pedidoOpus, corrigirIA, enviarPedido, pedirCorrecao, revFable, cronometroLeve, slaFaixa, get revAtual() { return revAtual; }, set revAtual(v) { revAtual = v; } };
 })();
