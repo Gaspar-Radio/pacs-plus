@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         WhatsApp Web - Reescrever (Gaspar)
 // @namespace    gaspar.rad
-// @version      1.15.0
-// @description  Reescreve o rascunho com Gemini usando o contexto da conversa (Alt+R) e transcreve áudios com botão em cada mensagem (Alt+T = último tocado). Também: barra de conversas ajustável (largura/zoom/ocultar), limpeza de botões, fixados ilimitados, esconder elementos (ex.: Blueticks) e modo privacidade (Alt+S). Nunca envia sozinho.
+// @version      1.16.0
+// @description  Reescreve o rascunho com Gemini usando o contexto da conversa (Alt+R) e transcreve áudios com botão em cada mensagem (Alt+T = último tocado). Também: barra de conversas ajustável (largura/zoom/ocultar), limpeza de botões, fixados ilimitados, esconder elementos e privacidade com opções separadas: invisível, digitando, gravando, leitura e desfoque (Alt+S). Nunca envia sozinho.
 // @match        https://web.whatsapp.com/*
 // @updateURL    https://raw.githubusercontent.com/Gaspar-Radio/pacs-plus/main/whatsapp-suite.user.js
 // @downloadURL  https://raw.githubusercontent.com/Gaspar-Radio/pacs-plus/main/whatsapp-suite.user.js
@@ -945,12 +945,57 @@ Regras obrigatórias:
     layoutOn: true, sideW: 340, sideZoom: 100, sideHidden: false,
     headZoom: 100, headMain: false, hideTitle: false, railZoom: 100,
     railHide: ['chamadas', 'ligações', 'calls', 'status', 'canais', 'channels', 'comunidades', 'communities', 'anunciar', 'advertise'],
-    hiddenSel: [], fixTop: true, privacy: false, pins: [], hideBt: true,
+    hiddenSel: [], fixTop: true, pins: [], hideBt: true,
   };
   let ui = Object.assign({}, UI_DEF, GM_getValue('ui_cfg', {}));
   const saveUi = () => GM_setValue('ui_cfg', ui);
   const comp = {}; // compensação de zoom por alvo
   const IS_TOP = window.top === window;
+
+  // ---------- privacidade (v1.16): dois grupos independentes ----------
+  //  • TELA   (desfoque)                      → GM 'priv_tela'   · só neste computador, fora da sincronização
+  //  • SINAIS (o que os outros recebem)       → GM 'priv_sinais' · sincroniza entre os computadores (seção 17)
+  const PT_DEF = { on: false, nomes: true, fotos: true, previas: true, mensagens: true, campo: false, audios: false, status: false };
+  const PS_DEF = { online: true, digitando: true, gravando: true, leitura: false, status: false };
+  // até a 1.15 o desfoque era ui.privacy e ia junto na sincronização; a 1ª abertura da 1.16 herda o estado deste computador
+  if (GM_getValue('priv_tela', null) === null) GM_setValue('priv_tela', Object.assign({}, PT_DEF, { on: !!ui.privacy }));
+  const lerTela = () => Object.assign({}, PT_DEF, GM_getValue('priv_tela', null) || {});
+  const lerSinais = () => Object.assign({}, PS_DEF, GM_getValue('priv_sinais', null) || {});
+  let pTela = lerTela(), pSinais = lerSinais();
+  function setTela(o) { pTela = Object.assign({}, pTela, o); GM_setValue('priv_tela', pTela); renderUiCss(); try { placeRailbar(); } catch (_) {} }
+  function toggleTela() {
+    const partes = ['nomes', 'fotos', 'previas', 'mensagens', 'campo', 'audios', 'status'];
+    if (!pTela.on && !partes.some(k => pTela[k])) return toast('Escolha em Ajustes (Alt+S) o que deve ser desfocado.', 3500);
+    setTela({ on: !pTela.on });
+    toast(pTela.on ? '🔒 Desfoque ligado neste computador.' : 'Desfoque desligado.', 1500);
+  }
+  function cssPriv(p) {
+    if (!p.on) return '';
+    const B = '{filter:blur(6px) !important;transition:filter .1s}\n';
+    const LIN = ['#pane-side [role="listitem"]:not(:hover)', '#pane-side [role="row"]:not(:hover)', '#gz-pinsec .gz-prow:not(:hover)'];
+    const nas = (...x) => LIN.flatMap(l => x.map(y => l + ' ' + y));
+    const sel = [];
+    if (p.nomes && p.fotos && p.previas) sel.push(...LIN);                 // tudo marcado = linha inteira (não depende dos nomes internos)
+    else {
+      if (p.nomes) sel.push(...nas('[data-testid="cell-frame-title"]', '.gz-nm'));
+      if (p.fotos) sel.push(...nas('img', '[data-icon^="default"]', '.gz-av'));
+      if (p.previas) sel.push(...nas('[data-testid="cell-frame-secondary"]', '[data-testid="last-msg-status"]'));
+    }
+    if (p.nomes) sel.push('#main header:not(:hover) span');
+    if (p.fotos) sel.push('#main header:not(:hover) img', '#main header:not(:hover) [data-icon^="default"]');
+    if (p.mensagens) sel.push('#main [data-id]:not(:hover)');
+    else {
+      if (p.nomes) sel.push('#main [data-id]:not(:hover) [data-testid="author"]');
+      if (p.fotos) sel.push('#main [data-id]:not(:hover) [data-testid="group-chat-profile-picture"]');
+    }
+    if (p.campo) sel.push('#main footer [contenteditable="true"]:not(:hover):not(:focus)');
+    if (p.status) sel.push('.statusList [role="listitem"]:not(:hover)', '[data-animate-status-viewer]:not(:hover)');
+    let css = sel.length ? sel.join(',') + B : '';
+    // regra à parte: se o navegador não aceitar :has, só esta cai
+    if (p.audios && !p.mensagens) css += `#main [data-id]:not(:hover):has(${SEL_AUDIO})` + B;
+    return css;
+  }
+  const SEL_AUDIO = 'audio,[data-icon*="ptt"],[data-icon*="audio"],[aria-label*="mensagem de voz" i],[aria-label*="voice message" i]';
 
   GM_addStyle(`
     #gz-pinsec{flex:0 0 auto;max-height:45%;overflow:auto;border-bottom:1px solid rgba(134,150,160,.25)}
@@ -1002,6 +1047,8 @@ Regras obrigatórias:
     GM_addValueChangeListener('ui_cfg', (k, o, n, remote) => {
       if (remote && n) { ui = Object.assign({}, UI_DEF, n); renderUiCss(); try { applyRail(); renderPinSec(true); } catch (_) {} }
     });
+    GM_addValueChangeListener('priv_tela', (k, o, n, remote) => { if (remote && n) { pTela = lerTela(); renderUiCss(); } });
+    GM_addValueChangeListener('priv_sinais', (k, o, n, remote) => { if (remote && n) { try { sinaisMudaram(); } catch (_) {} } });
   }
 
   // ---------- localizar as áreas do WhatsApp ----------
@@ -1101,10 +1148,7 @@ Regras obrigatórias:
     if (ui.hideTitle) css += '[data-gz-title],[data-testid="wa-wordmark"]{display:none !important;}';
     if (ui.sideHidden) css += '[data-gz-side]{display:none !important;}';
     for (const s of ui.hiddenSel) css += `${s}:not([id^="gz-"]):not([id^="gz-"] *){display:none !important;}\n`;
-    if (ui.privacy) {
-      css += `#pane-side [role="listitem"]:not(:hover),#pane-side [role="row"]:not(:hover),#gz-pinsec .gz-prow:not(:hover),
-        #main [data-id]:not(:hover),#main header:not(:hover) span,#main header:not(:hover) img{filter:blur(6px) !important;transition:filter .1s}`;
-    }
+    css += cssPriv(pTela);
     uiStyle.textContent = css;
   }
 
@@ -1214,7 +1258,7 @@ Regras obrigatórias:
         mk('gz-rb-resp', 'Reescrever / Responder (Alt+R)', () => (stage === 'closed' ? openMenu() : close())),
         mk('gz-rb-agenda', 'Agenda · Lembretes · Apagadas', () => (stage === 'agenda' ? close() : openAgenda())),
         mk('gz-rb-pin', 'Fixar/desafixar a conversa aberta', () => { const n = currentChatName(); n ? togglePin(n) : toast('Abra uma conversa.'); }),
-        mk('gz-rb-priv', 'Privacidade: desfocar (Alt+P)', () => { ui.privacy = !ui.privacy; saveUi(); renderUiCss(); placeRailbar(); toast(ui.privacy ? '🔒 Privacidade ligada.' : 'Privacidade desligada.', 1500); }),
+        mk('gz-rb-priv', 'Privacidade: desfocar (Alt+P)', () => toggleTela()),
         mk('gz-rb-side', 'Ocultar/mostrar conversas (Alt+B)', () => toggleSide()),
         el('div', { cls: 'sep' }),
         mk('gz-rb-cfg', 'Ajustes (Alt+S)', () => (stage === 'settings' ? close() : openSettings())));
@@ -1223,7 +1267,7 @@ Regras obrigatórias:
     const rz = ui.layoutOn ? ui.railZoom / 100 : 1;
     const sz = Math.round(36 * rz);
     for (const b of bar.querySelectorAll('button')) { b.style.width = sz + 'px'; b.style.height = sz + 'px'; }
-    bar.querySelector('#gz-rb-priv').classList.toggle('on', !!ui.privacy);
+    bar.querySelector('#gz-rb-priv').classList.toggle('on', !!pTela.on);
     bar.querySelector('#gz-rb-side').classList.toggle('on', !!ui.sideHidden);
     const n = currentChatName();
     bar.querySelector('#gz-rb-pin').classList.toggle('on', !!n && ui.pins.includes(n));
@@ -1722,6 +1766,18 @@ Regras obrigatórias:
         el('span', {}, '⚙ Ajustes do WhatsApp ', el('span', { cls: 'gz-sub', text: '· Alt+S' })),
         el('button', { cls: 'gz-x', text: '×', title: 'Fechar (Esc)', onclick: close })),
 
+      sec('Privacidade · o que os outros veem'),
+      sinaisBox(),
+
+      sec('Privacidade · o que aparece na sua tela (só neste computador)'),
+      chk('Desfoque ligado (passe o mouse para ver) · Alt+P', () => pTela.on, v => setTela({ on: v })),
+      el('div', { cls: 'gz-grid2' },
+        [['nomes', 'Nomes'], ['fotos', 'Fotos'], ['previas', 'Prévias na lista'], ['mensagens', 'Mensagens'], ['campo', 'Campo de digitação'], ['audios', 'Áudios'], ['status', 'Status']]
+          .map(([k, t]) => chk(t, () => pTela[k], v => setTela({ [k]: v })))),
+      el('div', { cls: 'gz-row' },
+        btn('Desativar tudo', () => { Object.keys(PS_DEF).forEach(k => setSinal(k, false)); setTela({ on: false }); openSettings(); }),
+        btn('📋 Copiar diagnóstico da privacidade', sinaisCopiarDiag)),
+
       sec('Tamanho da tela'),
       el('div', { cls: 'gz-row' },
         btn('Compacta', () => preset(270, 85, 70, 80)),
@@ -1745,21 +1801,19 @@ Regras obrigatórias:
       el('div', { cls: 'gz-row' }, btn('📌 Fixar conversa aberta', () => { pinCurrent(); openSettings(); })),
 
       sec('Limpeza da tela'),
-      chk('Esconder a barra azul do Blueticks no topo', () => ui.hideBt, v => { ui.hideBt = v; saveUi(); renderUiCss(); }),
       el('div', { cls: 'gz-row' }, btn('Aplicar limpeza padrão do menu', () => {
         ui.railHide = UI_DEF.railHide.slice(); ui.hideBt = true; saveUi(); renderUiCss(); applyRail(); openSettings();
       })),
       el('div', { cls: 'gz-row' },
-        btn('🔎 Remover barra do topo (Blueticks)', runCleanTop, true),
+        btn('🔎 Remover barra do topo', runCleanTop),
         btn('🧹 Escolher elemento', startPicker)),
       el('div', { cls: 'gz-row' }, btn('📋 Copiar diagnóstico do topo', copyDiag)),
       selBox,
       chk('Recolher espaço vazio que sobrar no topo', () => ui.fixTop, v => { ui.fixTop = v; saveUi(); }),
 
-      sec('Privacidade'),
+      sec('Mensagens e áudios guardados'),
       chk('Guardar as transcrições de áudio (neste computador e na nuvem, 90 dias) — cada áudio é transcrito uma vez só', () => trLigado(), v => GM_setValue('tr_guardar', !!v)),
       chk('Recuperar mensagens apagadas (só na memória da aba)', () => ui.antiDelete !== false, v => { ui.antiDelete = v; saveUi(); }),
-      chk('Desfocar conversas e mensagens (passe o mouse para ver) · Alt+P', () => ui.privacy, v => { ui.privacy = v; saveUi(); renderUiCss(); }),
 
       sec('Sincronizar os 3 computadores (Supabase)'),
       syncSettingsBox(),
@@ -1807,14 +1861,14 @@ Regras obrigatórias:
         const k = (prompt('Nova chave da API Gemini:', '') || '').trim();
         if (k) { GM_setValue('gemini_key', k); toast('Chave salva.'); }
       })),
-      el('div', { cls: 'gz-note', text: 'Atalhos: Alt+R reescrever · Alt+T transcrever · Alt+B barra · Alt+P privacidade · Alt+S ajustes (Mac: Option).' }));
+      el('div', { cls: 'gz-note', text: 'Atalhos: Alt+R reescrever · Alt+T transcrever · Alt+B barra · Alt+P desfoque · Alt+S ajustes (Mac: Option).' }));
     panel.addEventListener('keydown', e => e.stopPropagation());
     document.body.append(panel); placePanel();
     panel.scrollTop = prevScroll;
   }
 
   GM_registerMenuCommand('Ajustes (Alt+S)', () => openSettings());
-  GM_registerMenuCommand('Remover barra do topo (Blueticks)', () => runCleanTop());
+  GM_registerMenuCommand('Remover barra do topo', () => runCleanTop());
   GM_registerMenuCommand('Copiar diagnóstico', () => copyDiag());
   GM_registerMenuCommand('Modo seguro: desligar ajustes de tamanho', () => {
     ui.layoutOn = false; ui.sideHidden = false; saveUi(); renderUiCss();
@@ -1838,7 +1892,7 @@ Regras obrigatórias:
     if (e.code === 'KeyB') { e.preventDefault(); e.stopPropagation(); toggleSide(); }
     else if (e.code === 'KeyP') {
       e.preventDefault(); e.stopPropagation();
-      ui.privacy = !ui.privacy; saveUi(); renderUiCss(); toast(ui.privacy ? '🔒 Privacidade ligada.' : 'Privacidade desligada.', 1500);
+      toggleTela();
     }
     else if (e.code === 'KeyS') { e.preventDefault(); e.stopPropagation(); stage === 'settings' ? close() : openSettings(); }
   }, true);
@@ -2444,7 +2498,7 @@ Se a data for relativa (amanhã, sexta), converta. Se não houver data, use a da
   // 14. SINCRONIZAÇÃO ENTRE COMPUTADORES (Supabase, só o usuário logado)  (v1.8)
   //   Tabela public.wa_suite_config (RLS: auth.uid() = user_id). Credenciais só no navegador.
   // =====================================================================
-  const SYNC_KEYS = ['gemini_key', 'cal_sources', 'kb_sources', 'reminders', 'ui_cfg', 'kb_off', 'use_ctx', 'hide_fab', 'fam_style', 'ia_direct', 'tr_vocab'];
+  const SYNC_KEYS = ['gemini_key', 'cal_sources', 'kb_sources', 'reminders', 'ui_cfg', 'kb_off', 'use_ctx', 'hide_fab', 'fam_style', 'ia_direct', 'tr_vocab', 'priv_sinais'];
   const LOCAL_LAYOUT = ['layoutOn', 'sideW', 'sideZoom', 'headZoom', 'headMain', 'railZoom', 'sideHidden'];
   const getSb = () => GM_getValue('sb_conn', null);
   const setSb = v => GM_setValue('sb_conn', v);
@@ -2511,6 +2565,7 @@ Se a data for relativa (amanhã, sexta), converta. Se não houver data, use a da
       ui = Object.assign({}, UI_DEF, merged);
       try { renderUiCss(); applyRail(); renderPinSec(true); } catch (_) {}
     } else GM_setValue(k, v);
+    if (k === 'priv_sinais') { try { sinaisMudaram(); } catch (_) {} }
     if (k === 'cal_sources') calCache.at = 0;
     if (k === 'kb_sources' || k === 'kb_off') { kbCache.at = 0; loadKb(true); }
   }
@@ -3036,5 +3091,153 @@ Se a data for relativa (amanhã, sexta), converta. Se não houver data, use a da
   setTimeout(() => { try { grpRender(); } catch (_) {} }, 4000);
   setInterval(() => { try { if (document.getElementById('gz-pend')) grpRender(); } catch (_) {} }, 60000);
   if (typeof unsafeWindow !== 'undefined' && unsafeWindow.__GZ_TEST__) unsafeWindow.__GZ_TEST__.grp = { grpVarrer, grpLer, grpAvaliar, grpCfg, grpSet, grpDiag, grpEsq, grpCiente, grpRender, grpNoHorario, pend: () => grpPend };
+
+  // =====================================================================
+  // 17. PRIVACIDADE — O QUE OS OUTROS VEEM  (v1.16 — 23/12/2026)
+  // Intercepta, dentro da própria página, as funções com que o WhatsApp Web avisa "online", "digitando…",
+  // "gravando áudio…", "lido" e "status visto". Nada é enviado a mais: o aviso apenas deixa de sair.
+  // Regras de segurança do módulo:
+  //  • a função trocada consulta a opção a cada chamada; desligada (ou com qualquer erro) = comportamento original;
+  //  • só age depois do login (lista de conversas na tela), para não acordar módulos do WhatsApp antes da hora;
+  //  • nunca força Stream.available: o "lido" depende dele, e as conversas deixariam de ser marcadas como lidas;
+  //  • se uma função não existir na versão do WhatsApp, o painel mostra ⚠️ e o resto continua normal.
+  // =====================================================================
+  const SIN_W = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+  const SIN_TXT = {
+    online: 'Ficar invisível (não aparecer "online")',
+    digitando: 'Não mostrar "digitando…"',
+    gravando: 'Não mostrar "gravando áudio…"',
+    leitura: 'Não confirmar leitura ao abrir a conversa (ela segue não lida até você responder ou usar "Marcar como lida")',
+    status: 'Ver status sem aparecer para quem publicou',
+  };
+  const sinOk = { online: false, digitando: false, gravando: false, leitura: false, status: false };
+  const sinN = { online: 0, digitando: 0, gravando: 0, leitura: 0, status: 0 };
+  const sinUlt = {}, sinResp = new Map(); // sinResp: conversa → hora da última resposta enviada daqui
+  let sinInicio = 0, sinOnlineAntes = null;
+
+  function sinConta(k) { const t = Date.now(); if (t - (sinUlt[k] || 0) > 4000) sinN[k]++; sinUlt[k] = t; }
+  function sinMod(nome) { try { return (typeof SIN_W.require === 'function' && SIN_W.require(nome)) || null; } catch (_) { return null; } }
+  // troca m[fn] por fabrica(original); true = a troca está valendo agora
+  function sinTrocar(nome, fn, fabrica) {
+    const m = sinMod(nome);
+    if (!m || typeof m[fn] !== 'function') return false;
+    if (m[fn].__gzPriv) return true;
+    const nova = fabrica(m[fn]);
+    nova.__gzPriv = true;
+    try { m[fn] = nova; } catch (_) {}
+    if (m[fn] !== nova) { try { Object.defineProperty(m, fn, { configurable: true, writable: true, enumerable: true, value: nova }); } catch (_) {} }
+    return m[fn] === nova;
+  }
+  // barra a chamada quando a opção k está ligada e o teste passa; em qualquer erro, segue o original
+  const sinBarrar = (k, teste, retorno) => orig => function () {
+    let barrar = false;
+    try { barrar = !!pSinais[k] && (!teste || !!teste.apply(null, arguments)); if (barrar) sinConta(k); } catch (_) { barrar = false; }
+    return barrar ? retorno() : orig.apply(this, arguments);
+  };
+  const SIN_NADA = () => undefined, SIN_PROM = () => (SIN_W.Promise || Promise).resolve();
+
+  function sinPresenca(visivel) {
+    const m = sinMod('WAWebPresenceChatAction');
+    if (!m) return;
+    try {
+      if (!visivel) return m.sendPresenceUnavailable && m.sendPresenceUnavailable();
+      const st = sinMod('WAWebStreamModel');
+      if (st && st.Stream && st.Stream.available && m.sendPresenceAvailable) m.sendPresenceAvailable();
+    } catch (_) {}
+  }
+
+  function sinaisAplicar() {
+    if (gzDup || !gzSouDono()) return;
+    if (!document.getElementById('pane-side')) return;
+    if (!sinInicio) sinInicio = Date.now();
+    const PC = 'WAWebPresenceChatAction', UN = 'WAWebUpdateUnreadChatAction';
+    // cada sinal tem a barreira principal (tela) e, quando existe, uma segunda no envio
+    const on1 = sinTrocar(PC, 'sendPresenceAvailable', sinBarrar('online', null, SIN_NADA));
+    const on2 = sinTrocar('WASendPresenceStatusProtocol', 'sendPresenceStatusProtocol', sinBarrar('online', e => e && e.status === 'available', SIN_PROM));
+    const di1 = sinTrocar(PC, 'markComposing', sinBarrar('digitando', null, SIN_NADA));
+    const gr1 = sinTrocar(PC, 'markRecording', sinBarrar('gravando', null, SIN_NADA));
+    const cs2 = sinTrocar('WASendChatStateProtocol', 'sendChatStateProtocol', orig => function (para, tipo) {
+      const k = tipo === 'typing' ? 'digitando' : tipo === 'recording_audio' ? 'gravando' : '';
+      if (k && pSinais[k]) { sinConta(k); return SIN_PROM(); }
+      return orig.apply(this, arguments);
+    });
+    // leitura: barra o "lido" automático; responder pela própria conversa libera, e "Marcar como lida" usa outro caminho (não passa aqui)
+    const semResposta = e => {
+      const c = e && e.chat;
+      if (!c) return true;
+      for (const id of [c.id, c.accountLid]) {
+        const s = id ? String(id) : '';
+        if (s && Date.now() - (sinResp.get(s) || 0) < 30000) { sinResp.delete(s); return false; }
+      }
+      return true;
+    };
+    sinTrocar('WAWebSendMsgRecordAction', 'sendMsgRecord', orig => function (msg) {
+      try { const r = msg && msg.type !== 'protocol' && msg.id && msg.id.remote; if (r) { sinResp.set(String(r), Date.now()); if (sinResp.size > 50) sinResp.delete(sinResp.keys().next().value); } } catch (_) {}
+      return orig.apply(this, arguments);
+    });
+    const le1 = sinTrocar(UN, 'sendSeen', sinBarrar('leitura', semResposta, SIN_PROM));
+    const mUn = sinMod(UN);
+    const le2 = !(mUn && typeof mUn.sendSeenDebounced === 'function') || sinTrocar(UN, 'sendSeenDebounced', sinBarrar('leitura', semResposta, SIN_PROM));
+    const st1 = sinTrocar('WAWebSendReadReceiptJob', 'markStatusRead', orig => function (msg, t, op) {
+      if (!pSinais.status) return orig.apply(this, arguments);
+      sinConta('status');
+      return orig.call(this, msg, t, Object.assign({}, op || {}, { sendReceipt: false })); // marca como visto só do seu lado
+    });
+    // com o "backend separado" do WhatsApp ligado, o status visto sai por outro caminho: melhor avisar que não vale do que fingir
+    let separado = false; try { const b = sinMod('WAWebBackendRuntime'); separado = !!(b && b.isWebDiBackendEnabled && b.isWebDiBackendEnabled()); } catch (_) {}
+    const primeiraOnline = !sinOk.online && (on1 || on2);
+    Object.assign(sinOk, { online: on1 || on2, digitando: di1 || cs2, gravando: gr1 || cs2, leitura: le1 && le2, status: st1 && !separado });
+    if (primeiraOnline) { sinOnlineAntes = pSinais.online; if (pSinais.online) sinPresenca(false); } // pode ter saído um "online" enquanto a página abria
+  }
+
+  // a opção mudou aqui, em outra aba ou em outro computador
+  function sinaisMudaram() {
+    pSinais = lerSinais();
+    if (sinOnlineAntes !== null && sinOnlineAntes !== pSinais.online) sinPresenca(!pSinais.online);
+    if (sinOk.online) sinOnlineAntes = pSinais.online;
+  }
+  function setSinal(k, v) { GM_setValue('priv_sinais', Object.assign({}, lerSinais(), { [k]: !!v })); sinaisMudaram(); }
+
+  function sinEstado(k) {
+    if (!pSinais[k]) return 'desligada';
+    if (sinOk[k]) return '✅ ativa' + (sinN[k] ? ` · segurou ${sinN[k]}× desde que a página abriu` : '');
+    if (!sinInicio || Date.now() - sinInicio < 30000) return '⏳ esperando o WhatsApp carregar';
+    return '⚠️ não encontrada nesta versão do WhatsApp — este aviso está saindo normalmente';
+  }
+  function sinaisBox() {
+    const box = el('div', {});
+    const linhas = Object.keys(SIN_TXT).map(k => {
+      const st = el('div', { cls: 'gz-note', style: 'margin:0 0 5px 24px', text: sinEstado(k) });
+      box.append(chkInline(SIN_TXT[k], () => pSinais[k], v => { setSinal(k, v); st.textContent = sinEstado(k); }), st);
+      return [k, st];
+    });
+    const t = setInterval(() => { if (!box.isConnected) return clearInterval(t); for (const [k, st] of linhas) st.textContent = sinEstado(k); }, 1500);
+    box.append(el('div', { cls: 'gz-note', text: 'Vale no WhatsApp Web dos computadores com este script. No celular você continua aparecendo como sempre. Invisível, talvez você também deixe de ver o "online" dos outros neste computador. Tocar um áudio continua avisando que ele foi ouvido.' }));
+    return box;
+  }
+
+  // só estrutura e contagens: nenhum nome, número ou texto de conversa
+  function sinaisDiag() {
+    const n = s => { try { return document.querySelectorAll(s).length; } catch (_) { return -1; } };
+    let backend = null; try { const b = sinMod('WAWebBackendRuntime'); backend = b && b.isWebDiBackendEnabled ? !!b.isWebDiBackendEnabled() : null; } catch (_) {}
+    return { versao: (typeof GM_info !== 'undefined' && GM_info.script) ? GM_info.script.version : '?', wa: (SIN_W.Debug && SIN_W.Debug.VERSION) || null,
+      sinais: pSinais, ativos: Object.assign({}, sinOk), segurou: Object.assign({}, sinN), backendSeparado: backend, tela: pTela,
+      naTela: { linhas: n('#pane-side [role="row"], #pane-side [role="listitem"]'), titulos: n('#pane-side [data-testid="cell-frame-title"]'), previas: n('#pane-side [data-testid="cell-frame-secondary"]'),
+        fotos: n('#pane-side img'), mensagens: n('#main [data-id]'), autores: n('#main [data-testid="author"]'), campo: n('#main footer [contenteditable="true"]'),
+        audios: n(`#main [data-id]:has(${SEL_AUDIO})`), status: n('.statusList [role="listitem"]'), statusAberto: n('[data-animate-status-viewer]') } };
+  }
+  async function sinaisCopiarDiag() {
+    try { await navigator.clipboard.writeText(JSON.stringify(sinaisDiag())); toast('Diagnóstico copiado (só contagens, sem nomes nem mensagens). Cole na conversa com o Claude.', 6000); }
+    catch (_) { toast('Não consegui copiar. Tente de novo.', 3000); }
+  }
+
+  let sinTick = 0;
+  setInterval(() => {
+    sinTick++;
+    const tudo = Object.values(sinOk).every(Boolean);
+    if ((tudo || (sinInicio && Date.now() - sinInicio > 120000)) && sinTick % 10) return; // depois de tudo no lugar, só confere a cada 10 s
+    safe('sinais', sinaisAplicar);
+  }, 1000);
+  if (typeof unsafeWindow !== 'undefined' && unsafeWindow.__GZ_TEST__) unsafeWindow.__GZ_TEST__.priv = { sinaisAplicar, sinaisDiag, sinEstado, setSinal, setTela, toggleTela, cssPriv, lerSinais, lerTela, ok: sinOk, n: sinN };
 
 })();
