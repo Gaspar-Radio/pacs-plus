@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PACS LADI - Plus (visual, pesquisa e calculadoras)
 // @namespace    http://tampermonkey.net/
-// @version      1.75.0
+// @version      1.76.0
 // @description  Substitui o Stylus, o “AM2 - Otimizar textos e colunas” e o “AM2 - Recolher painel de série única” por ajustes liga/desliga que localizam colunas e campos pelo NOME (não pela posição), + pesquisa rápida (Radiopaedia, e-Anatomy, Radiology Assistant…), links rápidos, calculadoras radiológicas, monitor de TC urgente e aviso de chegada do 1º paciente de US (ntfy).
 // @author       Dr. Gabriel Gaspar
 // @match        *://pacs.ladi.org.br/*
@@ -53,7 +53,7 @@
         ['barraUnica', 'Barra única no topo', 'Agenda, Plus e Anamnese TC lado a lado na barra do PACS (sem cobrir o logo nem uns aos outros) + avisos: nuvem da Agenda e TC urgente'],
         ['temaGrafite', 'Tema grafite no laudo', 'Moldura e barra do editor em cinza-escuro, coerentes com o tema escuro do PACS. O “papel” (normal / suave / escuro) troca no botão ◐ da barra única ou em ⚙️ Ajustes. Só a tela: a impressão não muda'],
         ['laudoBotoes', 'Laudo: linha de botões enxuta', 'Oculta Gravar áudio, Ass. Única/Dupla e os botões Assinar, Analisar e Pré-Laudo; alinha Padrão, Anexos, Visualizar, Imprimir e Resultado crítico numa linha só'],
-        ['revisaoIA', 'Laudo: 🛡 Revisar (regras + IA)', 'Botão na barra do editor: regras fixas + Jev (checklist com probabilidade) + Claude Opus 5.5 (ou Sonnet) + Gemini Helium, procuram incompatibilidades (lado, sexo, corpo × conclusão, medidas/unidades, contraste, padrão do serviço…). ✍ Corrigir propõe antes → depois (conta: o Plus; frase/lado: Sonnet; diagnóstico: Opus) e só altera ao clicar Aplicar. Usa o login da Agenda'],
+        ['revisaoIA', 'Laudo: 🛡 Revisar (regras + IA)', 'Botão na barra do editor: regras fixas + Jev (checklist com probabilidade) + Claude Opus 5.6 (ou Sonnet) + GPT Astra 6.3 em paralelo + Gemini Helium, procuram incompatibilidades (lado, sexo, corpo × conclusão, medidas/unidades, contraste, padrão do serviço…). ✍ Corrigir propõe antes → depois (conta: o Plus; frase/lado: Sonnet; diagnóstico: Opus) e só altera ao clicar Aplicar. Usa o login da Agenda'],
         ['rodapeCompacto', 'Rodapé da lista compacto', 'Linha “Linhas por página / 1-50 de …” com 30 px de altura (antes ~60 px)'],
         ['zoomPdf', 'Laudo impresso (PDF) já abre com zoom', 'Ao clicar em Imprimir, a aba do PDF abre no zoom escolhido em ⚙️ Ajustes (padrão 110%) em vez de 100%. Só a visualização: o papel impresso não muda'],
         ['zoomLaudo', 'Laudo: zoom só da folha (A− 120% A+)', 'Controle na barra do editor: aumenta ou diminui só o texto da folha do laudo (90–160%), salvo neste computador. Só a tela: a impressão não muda'],
@@ -421,7 +421,7 @@ html body .v-dialog__content .row.pp-rodape.pp-rodape.pp-rodape > .v-btn.v-btn.p
 #pp-rev .pr-legb { padding: 3px 7px; font-weight: 400; }
 #pp-rev .pr-err { margin: 4px 10px 0; color: #fca5a5; font-size: 11px; }
 #pp-rev .pr-info { margin: 4px 10px 0; color: #c4b5fd; font-size: 11px; }
-#pp-rev .pr-f.jev { background: #134e4a; color: #99f6e4; } #pp-rev .pr-f.luna { background: #1e3a8a; color: #bfdbfe; } #pp-rev .pr-f.sonnet { background: #7c2d12; color: #fdba74; } #pp-rev .pr-f.opus { background: #581c87; color: #f5d0fe; } #pp-rev .pr-f.fable { background: #713f12; color: #fde68a; } #pp-rev .pr-f.argon { background: #1e40af; color: #dbeafe; } #pp-rev .pr-f.parecer { background: #1e40af; color: #dbeafe; } #pp-rev .pr-f.carbon { background: #3730a3; color: #e0e7ff; } #pp-rev .pr-mst { display: inline-flex; align-items: center; gap: 4px; padding: 1px 4px 1px 7px; border: 1px solid #a16207; border-radius: 7px; color: #fde68a; font-size: 12px; font-weight: 700; } #pp-rev .pr-mst .pr-b { padding: 3px 7px; } #pp-rev .pr-f.grok { background: #27272a; color: #e4e4e7; } #pp-rev .pr-fraco { font-size: 11px; color: #a1a1aa; font-style: italic; margin-top: 2px; }`,
+#pp-rev .pr-f.jev { background: #134e4a; color: #99f6e4; } #pp-rev .pr-f.luna { background: #1e3a8a; color: #bfdbfe; } #pp-rev .pr-f.sonnet { background: #7c2d12; color: #fdba74; } #pp-rev .pr-f.opus { background: #581c87; color: #f5d0fe; } #pp-rev .pr-f.astra { background: #14532d; color: #bbf7d0; } #pp-rev .pr-f.fable { background: #713f12; color: #fde68a; } #pp-rev .pr-f.argon { background: #1e40af; color: #dbeafe; } #pp-rev .pr-f.parecer { background: #1e40af; color: #dbeafe; } #pp-rev .pr-f.carbon { background: #3730a3; color: #e0e7ff; } #pp-rev .pr-mst { display: inline-flex; align-items: center; gap: 4px; padding: 1px 4px 1px 7px; border: 1px solid #a16207; border-radius: 7px; color: #fde68a; font-size: 12px; font-weight: 700; } #pp-rev .pr-mst .pr-b { padding: 3px 7px; } #pp-rev .pr-f.grok { background: #27272a; color: #e4e4e7; } #pp-rev .pr-fraco { font-size: 11px; color: #a1a1aa; font-style: italic; margin-top: 2px; }`,
         rodapeCompacto: `
 .v-main .v-data-table > .v-data-footer { min-height: 0 !important; height: 30px !important; padding: 0 8px !important; font-size: 12px !important; align-items: center !important; flex-wrap: nowrap !important; }
 .v-main .v-data-table > .v-data-footer .v-data-footer__select { height: 30px !important; margin-right: 16px !important; }
@@ -3598,11 +3598,11 @@ ${c.texto}`;
         return { achados: limparAchados(lista, fonte), ms: performance.now() - t0, tin: u.input_tokens || 0, tout: u.output_tokens || 0, modelo: d.modelo || modelo };
     }
     const revHaiku = c => revClaude(c, 'claude-haiku-5-5', 'medium', 'haiku');
-    const revOpus = c => revClaude(c, 'claude-opus-5-5', 'medium', 'opus');
+    const revOpus = c => revClaude(c, 'claude-opus-5-6', 'medium', 'opus'); // v1.76.0: Opus 5.6 (lançado em 21/12/2026, mesmo preço do 5.5); exige o ia-proxy v31
     const revSonnet = c => revClaude(c, 'claude-sonnet-5-5', 'medium', 'sonnet');
     const revFable = c => revClaude(c, 'claude-fable-5-2', 'medium', 'fable'); // v1.45: revisor MASTER (só sob pedido) · v1.47: esforço médio (antes high)
     // v1.47 — Fable 5.2 também corrige e atende pedidos; mesma trava do revisor: o servidor não pode trocar o modelo calado
-    const CLAUDE_ID = { opus: 'claude-opus-5-5', sonnet: 'claude-sonnet-5-5', fable: 'claude-fable-5-2' };
+    const CLAUDE_ID = { opus: 'claude-opus-5-6', sonnet: 'claude-sonnet-5-5', fable: 'claude-fable-5-2' };
     const claudeTrocado = (d, modelo) => !!(d && d.modelo && !String(d.modelo).startsWith(modelo.replace(/-\d+(-\d+)?$/, '')));
     // v1.50.0 (12/11/2026) — Gemini 4 Hydrogen no lugar do 3.8 Flash (o Google lançou o Hydrogen em 12/11/2026 como sucessor
     // do Flash; id gemini-4-hydrogen) e Gemini 4 Argon (gemini-4-argon) como segundo revisor MASTER, ao lado do Fable.
@@ -3655,6 +3655,20 @@ ${c.texto}`;
     }
     const revCarbon = c => revGeminiMaster(c, 'carbon');
     // v1.22.1 — Grok (xAI, grok-4.7): revisor independente opcional (☑ + Grok no painel). Mesmo prompt; resposta em JSON.
+    // v1.76.0 (22/12/2026) — GPT Astra 6.3 (gpt-6.3-astra, OpenAI) como SEGUNDO revisor, em paralelo com o Opus em toda revisão completa
+    // (pedido do usuário: "quero ambos trabalhando juntos"). Mesmas instruções do Opus; resposta em JSON por esquema fixo. Os achados
+    // dos dois se juntam em juntarAchados(): igual nos dois = borda dupla; só num deles passa pelos juízes (Jev/Luna/Gemini Decision).
+    const ASTRA_ESFORCO = 'low';
+    const ASTRA_SCHEMA = (() => { const it = REV_TOOL.input_schema.properties.achados.items; return { type: 'object', additionalProperties: false, required: ['achados'], properties: { achados: { type: 'array', items: { type: 'object', additionalProperties: false, properties: it.properties, required: Object.keys(it.properties) } } } }; })();
+    async function revAstra(c) {
+        const t0 = performance.now();
+        const d = await iaProxy({ acao: 'gpt', esforco: ASTRA_ESFORCO, schema: ASTRA_SCHEMA, mensagem: revMensagem(c),
+            system: revSistema(c, '\nVocê é o REVISOR SÊNIOR: leia o laudo inteiro com atenção redobrada a coerência global, conclusões e condutas.\nResponda só com o JSON pedido.') });
+        let j = null; try { j = JSON.parse(d.texto); } catch (e) { /* abaixo */ }
+        if (!j || !Array.isArray(j.achados)) throw new Error('resposta sem a lista de achados');
+        const u = d.usage || {};
+        return { achados: limparAchados(j.achados, 'astra'), ms: performance.now() - t0, tin: u.input_tokens || 0, tout: u.output_tokens || 0, modelo: d.modelo || 'gpt-6.3-astra' };
+    }
     async function revGrok(c) {
         const t0 = performance.now();
         const formato = '\nResponda SOMENTE com um objeto JSON: {"achados":[{"categoria":"<uma de: ' + REV_CATS.join(', ') + '>","gravidade":"grave|atencao","trecho":"<trecho literal do laudo>","explicacao":"...","sugestao":"..."}]} — lista vazia se o laudo estiver coerente.';
@@ -3668,8 +3682,19 @@ ${c.texto}`;
     const tokensDe = s => new Set(norm(s).replace(/[^a-z0-9 ]/g, ' ').split(' ').filter(w => w.length > 2));
     // mesmo erro = mesma categoria + trecho igual/contido ou palavras em comum (categorias diferentes nunca se fundem:
     // “lado trocado” e “medida divergente” podem estar na mesma frase e são erros distintos)
-    function parecidos(a, b) {
-        if (a.categoria !== b.categoria) return false;
+    function parecidos(a, b) { return a.categoria === b.categoria && mesmoTrecho(a, b); }
+    // v1.76 — Opus e Astra às vezes dão categorias diferentes ao MESMO erro: junta se o trecho é o mesmo e a explicação também
+    // (bateria de 22/12: mesmo erro ≥ 0,40 de palavras em comum; erros diferentes ≤ 0,27). Lado e medida nunca se misturam.
+    function mesmoErroDoAstra(a, b) {
+        const so = (x, m) => x.fontes.includes(m), presa = x => x.categoria === 'lateralidade' || x.categoria === 'medidas';
+        if (!((so(a, 'astra') && so(b, 'opus')) || (so(a, 'opus') && so(b, 'astra')))) return false;
+        if (presa(a) || presa(b) || !norm(a.trecho) || !norm(b.trecho) || !mesmoTrecho(a, b)) return false;
+        const pal = x => new Set([...tokensDe(x.explicacao)].filter(w => w.length > 3)), ta = pal(a), tb = pal(b);
+        if (!ta.size || !tb.size) return false;
+        let inter = 0; ta.forEach(w => { if (tb.has(w)) inter++; });
+        return inter / Math.min(ta.size, tb.size) >= 0.38;
+    }
+    function mesmoTrecho(a, b) {
         const na = norm(a.trecho), nb = norm(b.trecho);
         if (!na || !nb) return !na && !nb;
         if (na.includes(nb) || nb.includes(na)) return true;
@@ -3689,7 +3714,7 @@ ${c.texto}`;
     function juntarAchados(listas) {
         const out = [];
         listas.flat().filter(a => !falsaDataFutura(a)).forEach(a => {
-            const igual = out.find(o => parecidos(o, a) && !(o.fontes.includes('regra') && a.fontes.includes('regra'))); // dois itens de regra nunca se fundem (cada um tem a sua correção)
+            const igual = out.find(o => parecidos(o, a) && !(o.fontes.includes('regra') && a.fontes.includes('regra'))) || out.find(o => mesmoErroDoAstra(o, a)); // dois itens de regra nunca se fundem (cada um tem a sua correção)
             if (igual) { if (a.explicacao && norm(a.explicacao) !== norm(igual.explicacao)) (igual.outras = igual.outras || []).push({ fonte: a.fontes.join('+'), explicacao: a.explicacao }); a.fontes.forEach(f => { if (!igual.fontes.includes(f)) igual.fontes.push(f); }); if (a.gravidade === 'grave') igual.gravidade = 'grave'; if (!igual.sugestao && a.sugestao) igual.sugestao = a.sugestao; }
             else out.push(Object.assign({}, a, { fontes: a.fontes.slice() }));
         });
@@ -3739,7 +3764,7 @@ ${c.texto}`;
         let l = []; try { l = JSON.parse(localStorage.getItem(REV_LOG_KEY) || '[]'); } catch (e) { l = []; }
         if (!l.length) return '';
         const med = k => { const v = l.map(x => x[k]).filter(x => x > 0); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : 0; };
-        const partes = ['jev', 'haiku', 'sonnet', 'gemini', 'opus'].filter(m => l.some(x => x[m + 'Ms'] > 0 || (m === 'haiku' && x.hMs > 0) || (m === 'gemini' && x.gMs > 0)))
+        const partes = ['jev', 'haiku', 'sonnet', 'gemini', 'opus', 'astra'].filter(m => l.some(x => x[m + 'Ms'] > 0 || (m === 'haiku' && x.hMs > 0) || (m === 'gemini' && x.gMs > 0)))
             .map(m => { const k = m === 'haiku' && !l.some(x => x.haikuMs) ? 'h' : m === 'gemini' && !l.some(x => x.geminiMs) ? 'g' : m; return `${MOTORES[m].nome} ${fmt(med(k + 'Ms') / 1000, 1)} s / ${Math.round(med(k + 'In'))}+${Math.round(med(k + 'Out'))} tok`; });
         return `${l.length} revisões neste PC · média: ${partes.join(' · ')}`;
     }
@@ -6025,11 +6050,12 @@ ${htmlFalta(r)}
 <button class="pr-b sec" id="pr-com" title="Pedir outra revisão a um modelo mais forte (Opus, Fable ou Carbon) — só roda quando você escolhe">👑 Revisar com ${revComAberto ? '▴' : '▾'}</button>
 <button class="pr-b sec" id="pr-de-novo" title="Refaz a revisão inteira deste laudo">🔄 Revisar de novo</button>
 <button class="pr-b sec pr-legb" id="pr-leg" title="${LEGENDA_REV}">ⓘ</button>
-${revComAberto ? `<div class="pr-cfgbox">${[['opus', '🎓 Opus', 'Revisão sênior com Claude Opus 5.5 (mais lento e mais caro)'], ['fable', 'Fable', 'Claude Fable 5.2 (esforço médio), acima do Opus — ≈ 2× o custo do Opus, ~10–30 s'], ['carbon', 'Carbon', 'Gemini 4 Carbon (raciocínio médio) — o mais forte e o mais caro do Google; use só em laudo complexo, ~5–20 s']].map(([m, n, t]) => `<button class="pr-b sec" id="pr-${m}" ${r.ativos.includes(m) && (r.res[m] || !r.err[m]) ? 'disabled' : ''} title="${t}${r.ativos.includes(m) && (r.res[m] || !r.err[m]) ? ' — já rodou nesta revisão' : ''}">${n}</button>`).join('')}<small style="color:#94a3b8;align-self:center;">os achados entram na lista com o selo do modelo</small></div>` : ''}
+${revComAberto ? `<div class="pr-cfgbox">${[['opus', '🎓 Opus', 'Revisão sênior com Claude Opus 5.6 (mais lento e mais caro)'], ['fable', 'Fable', 'Claude Fable 5.2 (esforço médio), acima do Opus — ≈ 2× o custo do Opus, ~10–30 s'], ['carbon', 'Carbon', 'Gemini 4 Carbon (raciocínio médio) — o mais forte e o mais caro do Google; use só em laudo complexo, ~5–20 s']].map(([m, n, t]) => `<button class="pr-b sec" id="pr-${m}" ${r.ativos.includes(m) && (r.res[m] || !r.err[m]) ? 'disabled' : ''} title="${t}${r.ativos.includes(m) && (r.res[m] || !r.err[m]) ? ' — já rodou nesta revisão' : ''}">${n}</button>`).join('')}<small style="color:#94a3b8;align-self:center;">os achados entram na lista com o selo do modelo</small></div>` : ''}
 ${revOpcoesAbertas ? `<div class="pr-cfgbox"><label title="Revisa sozinho 3 s depois de colar/editar o laudo (laudo normal: só regras + Jev; com achado: IAs em segundo plano)"><input type="checkbox" id="pr-colar" ${rc.aoColar !== false ? 'checked' : ''}> Revisar ao colar</label>
 <label title="Quando 2 dos 3 modelos de triagem (Jev, Luna, Gemini Decision) acendem a mesma pergunta, o Gemini Helium (raciocínio médio) é chamado sozinho para dar o parecer: um achado por erro, com explicação. Laudo sem alarme não chama."><input type="checkbox" id="pr-parecer" ${rc.parecerAuto !== false ? 'checked' : ''}> Parecer do Gemini Helium se a triagem acender</label>
+<label title="GPT Astra 6.3 (OpenAI) revisa junto com o Claude, ao mesmo tempo, em toda revisão completa. O que os dois apontam aparece com borda dupla."><input type="checkbox" id="pr-astra" ${astraLigado() ? 'checked' : ''}> + GPT Astra</label>
 <label title="Gemini Helium (raciocínio baixo) como revisor extra independente (API paga)"><input type="checkbox" id="pr-gemini" ${rc.gemini ? 'checked' : ''}> + Gemini</label>
-${r.revisor === 'opus' ? '' : `<label title="Chama o Opus 5.5 sozinho em laudo extenso (> ${REV_EXTENSO} caracteres) ou quando as IAs discordam num item grave"><input type="checkbox" id="pr-opus-auto" ${rc.opusAuto ? 'checked' : ''}> Sênior automático</label>`}
+${r.revisor === 'opus' ? '' : `<label title="Chama o Opus 5.6 sozinho em laudo extenso (> ${REV_EXTENSO} caracteres) ou quando as IAs discordam num item grave"><input type="checkbox" id="pr-opus-auto" ${rc.opusAuto ? 'checked' : ''}> Sênior automático</label>`}
 <button class="pr-b sec" id="pr-res-ed" title="Frases que a IA redatora deixa no laudo: acrescentar frases suspeitas e ver as exceções (lista igual nos computadores com o login da Agenda)">✎ Frases de IA</button>${revResAberta ? htmlResLista() : ''}</div>` : ''}
 ${revLegAberta ? `<div class="pr-log">${LEGENDA_REV}</div>` : ''}</div>`;
         p.querySelector('.pr-x:not(.pr-min)').onclick = fecharRevisao;
@@ -6062,6 +6088,7 @@ ${revLegAberta ? `<div class="pr-log">${LEGENDA_REV}</div>` : ''}</div>`;
         };
         const oc = p.querySelector('#pr-colar'); if (oc) oc.onchange = e => { cfg.rev = Object.assign(revCfg(), { aoColar: e.target.checked }); saveCfg(); renderRevisao(); };
         const tf = p.querySelector('#pr-tri-full'); if (tf) tf.onclick = () => revisar(true, r.depois);
+        const pas = p.querySelector('#pr-astra'); if (pas) pas.onchange = e => { cfg.rev = Object.assign(revCfg(), { astra: e.target.checked }); saveCfg(); if (e.target.checked && !r.ativos.includes('astra')) rodarMaster(r, 'astra'); };
         const poa = p.querySelector('#pr-opus-auto'); if (poa) poa.onchange = e => { cfg.rev = Object.assign(revCfg(), { opusAuto: e.target.checked }); saveCfg(); };
         p.querySelector('#pr-de-novo').onclick = () => revisar(true);
         // v1.75.0: Opus, Fable e Carbon ficam dentro do menu "👑 Revisar com" (fecha ao escolher); ⓘ abre/fecha a legenda
@@ -6154,6 +6181,7 @@ ${revLegAberta ? `<div class="pr-log">${LEGENDA_REV}</div>` : ''}</div>`;
         sonnet: { nome: 'Sonnet', fn: c => revSonnet(c) },
         gemini: { nome: 'Gemini', fn: c => revGemini(c) },
         opus: { nome: 'Opus', fn: c => revOpus(c) },
+        astra: { nome: 'Astra', fn: c => revAstra(c) }, // v1.76.0: GPT Astra 6.3, junto do Opus
         fable: { nome: 'Fable', fn: c => revFable(c) },
         argon: { nome: 'Neon', fn: c => revArgon(c) }, // v1.65.0: chave interna mantida; o modelo é o Gemini 4 Neon
         parecer: { nome: 'Helium', fn: c => revParecer(c) }, // v1.75.0: Gemini Helium (antes Hydrogen)
@@ -6161,15 +6189,16 @@ ${revLegAberta ? `<div class="pr-log">${LEGENDA_REV}</div>` : ''}</div>`;
         grok: { nome: 'Grok', fn: c => revGrok(c) }
     };
     const REV_MODOS = { // v1.25: Gemini e Grok viraram caixinhas opcionais (+ Gemini / + Grok)
-        completo: { nome: 'Triagem + Claude', motores: ['jev', 'luna', 'gdec', 'claude'] },
+        completo: { nome: 'Triagem + Opus + Astra', motores: ['jev', 'luna', 'gdec', 'claude', 'astra'] },
         so_claude: { nome: 'Só Claude', motores: ['claude'] }
     };
     const lunaLigada = () => !lunaSemChave && !(cfg.rev && cfg.rev.luna === false);
     const gdecLigado = () => !gdecFora && !(cfg.rev && cfg.rev.gdec === false);
-    const motoresDo = modo => REV_MODOS[modo].motores.filter(m => (m !== 'luna' || lunaLigada()) && (m !== 'gdec' || gdecLigado()));
+    const astraLigado = () => !(cfg.rev && cfg.rev.astra === false); // v1.76.0: caixinha "+ GPT Astra" em ⚙ Opções (ligada por padrão)
+    const motoresDo = modo => REV_MODOS[modo].motores.filter(m => (m !== 'luna' || lunaLigada()) && (m !== 'gdec' || gdecLigado()) && (m !== 'astra' || astraLigado()));
     const REVISORES = { opus: 'Claude: Opus', sonnet: 'Claude: Sonnet' };
     const revisorDe = rc => rc.revisor === 'sonnet' ? 'sonnet' : 'opus'; // v1.22: Haiku saiu
-    const REV_LLMS = ['opus', 'sonnet', 'gemini', 'grok', 'haiku', 'fable', 'argon', 'carbon', 'parecer'];
+    const REV_LLMS = ['opus', 'astra', 'sonnet', 'gemini', 'grok', 'haiku', 'fable', 'argon', 'carbon', 'parecer'];
     // v1.23 — limiares do Jev num só lugar (calibrar com o registro de Ignorar/Corrigir): mostrar ≥ 0,5; sozinho ≥ 0,7; grave ≥ 0,85; juiz < 0,3 = provável falso alarme
     const JEV_LIM = Object.assign({ mostrar: 0.5, sozinho: 0.7, grave: 0.85, falso: 0.3 }, (cfg.rev && cfg.rev.jevLim) || {});
     // v1.73 (C3): corte de “grave” por modelo de decisão. O Jev 1.16 responde com mais convicção que o 1.14 (bateria 2, 17/12/2026:
@@ -6181,7 +6210,7 @@ ${revLegAberta ? `<div class="pr-log">${LEGENDA_REV}</div>` : ''}</div>`;
     function achadosAtuais(r) {
         // ordem: regras e LLMs primeiro (têm trecho); Jev por último, junta-se pela categoria
         const listas = [r.regras || []];
-        ['haiku', 'sonnet', 'gemini', 'opus', 'fable', 'argon', 'carbon', 'parecer', 'grok'].forEach(m => { if (r.res[m]) listas.push(r.res[m].achados); }); // v1.47: faltava o Fable (Master) — os achados dele não entravam na lista
+        ['haiku', 'sonnet', 'gemini', 'opus', 'astra', 'fable', 'argon', 'carbon', 'parecer', 'grok'].forEach(m => { if (r.res[m]) listas.push(r.res[m].achados); }); // v1.47: faltava o Fable (Master) — os achados dele não entravam na lista
         const base = juntarAchados(listas);
         // Triagem confirma itens da mesma categoria (selo com a probabilidade). v1.55: o que SÓ a triagem acendeu vira alarme por
         // VOTO — 2 modelos de decisão com ≥ mostrar (0,5) na mesma pergunta; com um modelo só respondendo, vale o antigo ≥ 0,7.
@@ -6253,7 +6282,7 @@ ${revLegAberta ? `<div class="pr-log">${LEGENDA_REV}</div>` : ''}</div>`;
         if (!r.ativos.includes(m)) r.ativos.push(m);
         delete r.err[m]; r.res[m] = null;
         // v1.22.1: tempo máximo por motor — um modelo lento (ex.: Gemini na fila do Google) não segura a revisão nem o Liberar
-        const lim = m === 'opus' || m === 'fable' || m === 'argon' || m === 'carbon' || m === 'parecer' ? 90000 : m === 'grok' ? 60000 : 45000; // v1.28: Grok 60 s (proxy com raciocínio 'low')
+        const lim = m === 'opus' || m === 'astra' || m === 'fable' || m === 'argon' || m === 'carbon' || m === 'parecer' ? 90000 : m === 'grok' ? 60000 : 45000; // v1.28: Grok 60 s (proxy com raciocínio 'low')
         const corrida = Promise.race([MOTORES[m].fn(r.ctx), new Promise((_, rej) => setTimeout(() => rej(new Error(`demorou mais de ${lim / 1000} s — ignorado nesta revisão`)), lim))]);
         return corrida.then(x => { r.res[m] = x; }).catch(e => {
             // v1.22.1: Grok sem chave cadastrada → some em silêncio até recarregar a página (sem caixa de erro a cada revisão)
@@ -6437,7 +6466,7 @@ ${revLegAberta ? `<div class="pr-log">${LEGENDA_REV}</div>` : ''}</div>`;
             if (grokP) { let ok = false; await Promise.race([grokP.then(() => { ok = true; }), new Promise(res => setTimeout(res, GROK_ESPERA_MS))]); if (!ok) r.grokTarde = true; }
             await revJevJuiz(r); // v1.23: Jev confere cada achado das IAs (< 1 s)
             // discordância: item grave apontado por UMA só IA quando havia duas ou mais rodando
-            const ias = r.ativos.filter(m => ['opus', 'sonnet', 'gemini', 'grok'].includes(m) && r.res[m]); // discordância só entre LLMs (Jev é checklist)
+            const ias = r.ativos.filter(m => ['opus', 'astra', 'sonnet', 'gemini', 'grok'].includes(m) && r.res[m]); // discordância só entre LLMs (Jev é checklist)
             if (rc.opusAuto && !r.ativos.includes('opus') && ias.length >= 2) {
                 const disc = achadosAtuais(r).find(a => a.gravidade === 'grave' && !a.fontes.includes('regra') && a.fontes.filter(f => ias.includes(f)).length === 1);
                 if (disc) { r.motivoOpus = `as IAs discordaram (“${CAT_NOME[disc.categoria] || disc.categoria}”)`; await rodarMotor(r, 'opus'); await revJevJuiz(r); }
@@ -7021,7 +7050,7 @@ ${revLegAberta ? `<div class="pr-log">${LEGENDA_REV}</div>` : ''}</div>`;
         b.type = 'button';
         b.className = 'v-btn v-btn--text theme--dark v-size--small pp-rev-btn';
         b.innerHTML = '<span class="v-btn__content">🛡 Rev.</span>';
-        b.title = 'Revisão do laudo: regras fixas + Jev + IA (Claude Opus ou Sonnet, Gemini Helium). Revisa sozinho ao colar e ao Liberar; laudo normal não chama as IAs. ✍ Corrigir só altera o laudo ao clicar Aplicar (Ctrl+Z desfaz).';
+        b.title = 'Revisão do laudo: regras fixas + Jev + IA (Claude Opus + GPT Astra, Gemini Helium). Revisa sozinho ao colar e ao Liberar; laudo normal não chama as IAs. ✍ Corrigir só altera o laudo ao clicar Aplicar (Ctrl+Z desfaz).';
         b.addEventListener('mousedown', e => e.preventDefault());
         b.onclick = e => { e.stopPropagation(); abrirRevisao(); };
         const calc = tb.querySelector(':scope > .pp-calc-laudo');
@@ -8080,5 +8109,5 @@ ${BLOCKS.map(([k, n, d]) => `<label class="pp-tog"><input type="checkbox" data-b
     })('PACS Plus', 'https://raw.githubusercontent.com/Gaspar-Radio/pacs-plus/main/pacs-plus.user.js');
 
     if (window.__PP_TEST__) window.__PP_TEST__.api = { revJev, graveDe, eaPintar, eaTesteSet: (linhas, dia) => { eaLinhas = linhas; eaDia = dia; eaOk = true; eaEm = Date.now(); }, eaHoje, alMotivo, alEstado, alAtualizar, alTick, alRotulo, alGuarda, alPintarNovos, alGet: () => ({ arr: alArr, em: alEm, sig: alSig, falhas: alFalhas, prox: alProx, mudouEm: alMudouEm, novos: [...alNovos], mot: alMot }), alSet: o => { if ('uso' in o) alUso = o.uso; if ('em' in o) alEm = o.em; if ('prox' in o) alProx = o.prox; if ('falhas' in o) alFalhas = o.falhas; if ('mudouEm' in o) alMudouEm = o.mudouEm; }, crAplicar, crGrupoDoExame, regraDe, motivosDe, htmlFalta, FALTA_CATS, revMensagem, revSistema, contextoAtendimento, JUIZ_SEM, REV_VERSAO, residuoIA, resLista, resSalvar, resExcecaoAdd, resNuvemBaixar, resVigiar, resProposta, RES_KEY, RES_MOT_EXC, conferenciaRapida, crLista, crLimpar, crTick, CR_PADRAO, CR_KEY, quemLiberou, selosLista, clsPainel, lpSecMarcas, lpPickLista, lpmDeLinha, lpAbrirForm, lpTelaHtml, refsDoExame, meuUsuCodigo, lpTesteSet: (r, k, t) => { if (r) lpRows = r; if (k) lpMarcas = k; if (t !== undefined) lpTela = t; }, tgEnviar, tgServidor, chegMsg, chegProcessar, chegPrimeiro, flClassificar, flCabecalho, flMenu, flLimpar, flPagina, ocultarLinhasLista, lpPainel, lpResumir, flGet: () => ({ ex: flEx, sit: flSit, stat: flStat, pac: flPac }), flSet: (e, t) => { flEx = new Set(e || []); flSit = new Set(t || []); }, revJev, triagemAcesa, revisar, hiAtualizar, hiPares, hiSerPedir, hlSerPedir, hlPintarSeries, hlAplicarFiltro, refsServico, MOT_CAT, serIconesLista, serBuscar, serPedirGrupo, hlAbrir, histAcoes, pintarHistAcoes, hlPintarContagens, ppBalaoNum, radiantPronto, regrasLaudo, juntarAchados, chegCiclo, chegEstado, chegHist, chegJanelas, proximaJanela, iniciais, usCurto, chegTestePaciente, urgCiclo, urgProcessar, urgTick, urgEstado, urgSalvar, urgBanner, urgMsg, aplicarPrazosLista, naEscalaData, tcEhMeu, urgLer, get cfg() { return cfg; }, saveCfg, loadCfg: () => recarregarCfg(),
-        comBotoesLaudo, revCarbon, revParecer, serLer, serVelho, serVis, serMem, revGemini, revArgon, rodarMaster, geminiNome, renderRevisao, hashTxt, revVigiar, conferenciaRapida, agendarConferencia, aplicarTrocas, achadoResolvido, conferirAplicadas, pendencias, achadosAtuais, chaveAchado, pedidoOpus, corrigirIA, enviarPedido, pedirCorrecao, revFable, cronometroLeve, slaFaixa, get revAtual() { return revAtual; }, set revAtual(v) { revAtual = v; } };
+        comBotoesLaudo, revOpus, revAstra, revCarbon, revParecer, serLer, serVelho, serVis, serMem, revGemini, revArgon, rodarMaster, geminiNome, renderRevisao, hashTxt, revVigiar, conferenciaRapida, agendarConferencia, aplicarTrocas, achadoResolvido, conferirAplicadas, pendencias, achadosAtuais, chaveAchado, pedidoOpus, corrigirIA, enviarPedido, pedirCorrecao, revFable, cronometroLeve, slaFaixa, get revAtual() { return revAtual; }, set revAtual(v) { revAtual = v; } };
 })();

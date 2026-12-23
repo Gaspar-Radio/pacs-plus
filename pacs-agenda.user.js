@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PACS LADI - Agenda Operacional Master
 // @namespace    http://tampermonkey.net/
-// @version      9.13.0
+// @version      9.14.0
 // @description  Agenda integrada ao PACS (chegada pela hora da ficha, atendimento pela chegada das imagens, encaixe automático, contagem de pacientes/procedimentos), vagas da escala × agenda (com reconstrução do histórico da Prefeitura: planilha × PACS), painel financeiro pela produção, aba de saídas e anotações por paciente, sincronização Supabase blindada (fila offline, URL/chave saneadas, erros visíveis), LOGIN por e-mail/senha (Supabase Auth, sessão renovada sozinha), IA pela nuvem (chaves só no Supabase, com as chaves locais de reserva), TEMPO REAL entre os computadores (Realtime, com polling de reserva), envio forçado de todo o histórico local, Analytics de No-Show e espera pelas views da nuvem, No-Show por convênio e por horário, Dark Mode, Zoom, OCR de prints/PDF com Claude (Gemini reserva), importação automática da planilha da Prefeitura e Consulta de escalas/POPs.
 // @author       Dr. Gabriel Gaspar
 // @match        *://pacs.ladi.org.br/*
@@ -1866,9 +1866,9 @@
     // =====================================================================
     const ANTHROPIC_KEY_STORAGE = 'anthropic_api_key';
     const IA_PREF_STORAGE = 'ia_preferida'; // 'claude' | 'gemini'
-    // v9.5 — Opus 5.5 (esforço médio) é a IA principal; Sonnet 5.5 e Gemini ficam de reserva.
-    const CLAUDE_MODEL = 'claude-opus-5-5';
-    const CLAUDE_MODELOS = [{ id: 'claude-opus-5-5', nome: 'Claude Opus 5.5' }, { id: 'claude-sonnet-5-5', nome: 'Claude Sonnet 5.5' }];
+    // v9.5 — Opus 5.6 (esforço médio) é a IA principal; Sonnet 5.5 e Gemini ficam de reserva.
+    const CLAUDE_MODEL = 'claude-opus-5-6';
+    const CLAUDE_MODELOS = [{ id: 'claude-opus-5-6', nome: 'Claude Opus 5.6' }, { id: 'claude-sonnet-5-5', nome: 'Claude Sonnet 5.5' }];
 
     function requestClaude(apiKey, content, maxTokens = 16000, modelo = CLAUDE_MODEL) {
         return new Promise((resolve, reject) => {
@@ -1877,7 +1877,7 @@
                 url: 'https://api.anthropic.com/v1/messages',
                 headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
                 data: JSON.stringify(Object.assign({ model: modelo, max_tokens: maxTokens, messages: [{ role: 'user', content }] },
-                    modelo === 'claude-opus-5-5' ? { thinking: { type: 'adaptive' }, output_config: { effort: 'medium' } } : {})),
+                    modelo === 'claude-opus-5-6' ? { thinking: { type: 'adaptive' }, output_config: { effort: 'medium' } } : {})),
                 timeout: 240000,
                 onload(res) {
                     let data = null;
@@ -1949,11 +1949,11 @@
             // 1) nuvem
             if (logado && iaNuvem[ia] !== false) {
                 if (ia === 'claude') {
-                    // Opus 5.5 (esforço médio) → Sonnet 5.5, pelo proxy da nuvem (mesma chave dos Secrets)
+                    // Opus 5.6 (esforço médio) → Sonnet 5.5, pelo proxy da nuvem (mesma chave dos Secrets)
                     for (const m of CLAUDE_MODELOS) {
                         try {
                             const corpo = { acao: 'claude_mensagem', modelo: m.id, max_tokens: 16000, messages: [{ role: 'user', content }] };
-                            if (m.id === 'claude-opus-5-5') { corpo.thinking = { type: 'adaptive' }; corpo.output_config = { effort: 'medium' }; }
+                            if (m.id === 'claude-opus-5-6') { corpo.thinking = { type: 'adaptive' }; corpo.output_config = { effort: 'medium' }; }
                             const d = await requestProxyIA(corpo);
                             const texto = (d.content || []).filter(b => b.type === 'text').map(b => b.text).join('');
                             if (!texto) throw new Error('resposta vazia' + (d.stop_reason ? ` (${d.stop_reason})` : ''));
@@ -2622,7 +2622,7 @@
                     <div style="display:grid; grid-template-columns:1fr; gap:6px;">
                         <div style="display:grid; grid-template-columns:2fr 1fr; gap:6px;">
                             <div>
-                                <label style="font-size:10px; font-weight:700;">🤖 Chave Anthropic (Claude Opus 5.5 · reserva Sonnet 5.5) — IA principal:</label>
+                                <label style="font-size:10px; font-weight:700;">🤖 Chave Anthropic (Claude Opus 5.6 · reserva Sonnet 5.5) — IA principal:</label>
                                 <input type="password" id="inputAnthropicKey" placeholder="sk-ant-..." style="width:100%; padding:3px 7px; border-radius:4px; border:1px solid #d97706; font-size:10.5px; box-sizing:border-box;">
                             </div>
                             <div>
@@ -3559,7 +3559,7 @@
                     <b style="font-size:11.5px;">Período:</b> ${anSeletor('anPeriodoSel', anPeriodo)}
                     <span style="color:#64748b; font-size:10.5px;">${escapeHtml(per.rotulo)}</span>
                     <span style="margin-left:auto; display:flex; gap:6px;">
-                        <button id="btnAnIA" class="btn-top-action" style="background:#7c3aed; color:#fff;" title="Resumo e sugestões de ações com o Claude Opus 5.5 (só números agregados, sem pacientes)">🧠 Análise (Opus)</button>
+                        <button id="btnAnIA" class="btn-top-action" style="background:#7c3aed; color:#fff;" title="Resumo e sugestões de ações com o Claude Opus 5.6 (só números agregados, sem pacientes)">🧠 Análise (Opus)</button>
                         <button id="btnAnRel" class="btn-top-action" style="background:#0284c7; color:#fff;" title="Relatório do período para imprimir/salvar em PDF (direção)">🖨️ Relatório</button>
                     </span>
                 </div>
@@ -3603,7 +3603,7 @@
     }
 
     function anIAHtml(txt) {
-        return `<div class="dash-box" style="background:#f5f3ff; border:1px solid #c4b5fd; border-radius:7px; padding:10px; margin-bottom:10px; white-space:pre-wrap; font-size:11px; color:#1e1b4b;"><b>🧠 Análise (Claude Opus 5.5)</b>\n${escapeHtml(txt)}</div>`;
+        return `<div class="dash-box" style="background:#f5f3ff; border:1px solid #c4b5fd; border-radius:7px; padding:10px; margin-bottom:10px; white-space:pre-wrap; font-size:11px; color:#1e1b4b;"><b>🧠 Análise (Claude Opus 5.6)</b>\n${escapeHtml(txt)}</div>`;
     }
     function anResumoParaIA(a) { // SÓ números agregados — sem nome, data de nascimento ou prontuário
         const r = a.r;
@@ -4178,7 +4178,7 @@
                 <span style="color:#64748b; font-size:10.5px;">${escapeHtml(per.rotulo)} · ${r.dias_escala} dia(s) com escala</span>
                 <span style="margin-left:auto; display:flex; gap:6px;">
                     ${podeGerar ? '<button id="btnVgGerar" class="btn-top-action" style="background:#0f766e; color:#fff;" title="Cadastra as vagas dos dias úteis SEM escala pela regra padrão (não mexe nos dias já cadastrados nem nos marcados sem expediente)">＋ Gerar escala pela regra</button>' : ''}
-                    <button id="btnVgIA" class="btn-top-action" style="background:#7c3aed; color:#fff;" title="Leitura e sugestões com o Claude Opus 5.5 (só números agregados, sem pacientes)">🧠 Sugestões (Opus)</button>
+                    <button id="btnVgIA" class="btn-top-action" style="background:#7c3aed; color:#fff;" title="Leitura e sugestões com o Claude Opus 5.6 (só números agregados, sem pacientes)">🧠 Sugestões (Opus)</button>
                     <button id="btnVgRel" class="btn-top-action" style="background:#0284c7; color:#fff;" title="Relatório do período para imprimir/salvar em PDF (direção / Prefeitura)">🖨️ Relatório</button>
                 </span></div>`;
         if (!r.dias_escala && !(r.por_dia || []).length) {
