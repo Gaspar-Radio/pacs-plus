@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WhatsApp Web - Reescrever (Gaspar)
 // @namespace    gaspar.rad
-// @version      1.16.0
+// @version      1.16.1
 // @description  Reescreve o rascunho com Gemini usando o contexto da conversa (Alt+R) e transcreve áudios com botão em cada mensagem (Alt+T = último tocado). Também: barra de conversas ajustável (largura/zoom/ocultar), limpeza de botões, fixados ilimitados, esconder elementos e privacidade com opções separadas: invisível, digitando, gravando, leitura e desfoque (Alt+S). Nunca envia sozinho.
 // @match        https://web.whatsapp.com/*
 // @updateURL    https://raw.githubusercontent.com/Gaspar-Radio/pacs-plus/main/whatsapp-suite.user.js
@@ -1146,7 +1146,9 @@ Regras obrigatórias:
     }
     if (ui.hideBt) css += '#top-header{display:none !important;} div.two{padding-top:0 !important;} #maintenance-popup{top:0 !important;}';
     if (ui.hideTitle) css += '[data-gz-title],[data-testid="wa-wordmark"]{display:none !important;}';
-    if (ui.sideHidden) css += '[data-gz-side]{display:none !important;}';
+    if (ui.sideHidden) css += '[data-gz-side],[data-gz-linha]{display:none !important;}'
+      + '[data-gz-borda]{border-left-width:0 !important;border-right-width:0 !important;box-shadow:none !important;outline:none !important;}'
+      + '[data-gz-lb]::before,[data-gz-la]::after{display:none !important;}';
     for (const s of ui.hiddenSel) css += `${s}:not([id^="gz-"]):not([id^="gz-"] *){display:none !important;}\n`;
     css += cssPriv(pTela);
     uiStyle.textContent = css;
@@ -1195,9 +1197,41 @@ Regras obrigatórias:
     Object.assign(handle.style, { display: '', left: (r.right - 4) + 'px', top: r.top + 'px', height: r.height + 'px' });
   }
 
+  // v1.16.1: com a barra recolhida sobrava uma linha vertical (divisória/borda da coluna). Acha pela forma, não por nome
+  // interno do WhatsApp: fina e alta, entre o menu lateral e a conversa. Só marca; o CSS só age com a barra recolhida.
+  const LINHA_AT = ['data-gz-linha', 'data-gz-borda', 'data-gz-lb', 'data-gz-la'];
+  function limparLinha() {
+    const main = document.getElementById('main'), side = document.getElementById('side');
+    if (!ui.sideHidden || !side) {
+      for (const a of LINHA_AT) for (const e of document.querySelectorAll('[' + a + ']')) e.removeAttribute(a);
+      return;
+    }
+    const pane = findPane(), rail = findRail(), raiz = pane && pane.parentElement;
+    if (!raiz || raiz === document.body) return;
+    const alto = h => h > innerHeight * 0.5;
+    const cols = new Set([...raiz.children].filter(e => e !== pane && !(e.id || '').startsWith('gz-')));
+    if (rail) cols.add(rail);
+    for (let e = main; e && e !== raiz && raiz.contains(e); e = e.parentElement) cols.add(e);
+    for (const e of cols) {
+      const r = e.getBoundingClientRect();
+      if (!alto(r.height)) continue;
+      if (r.width > 0 && r.width <= 12 && !(main && e.contains(main)) && e !== rail) { e.setAttribute('data-gz-linha', ''); continue; }
+      e.setAttribute('data-gz-borda', '');
+      for (const [ps, at] of [['::before', 'data-gz-lb'], ['::after', 'data-gz-la']]) {
+        const c = getComputedStyle(e, ps);
+        if (c.content !== 'none' && c.display !== 'none' && parseFloat(c.width) <= 4 && alto(parseFloat(c.height))) e.setAttribute(at, '');
+      }
+      if (e === main) continue;
+      for (const f of e.children) {
+        const q = f.getBoundingClientRect();
+        if (q.width > 0 && q.width <= 6 && alto(q.height) && !(main && f.contains(main))) f.setAttribute('data-gz-linha', '');
+      }
+    }
+  }
+
   function toggleSide(force) {
     ui.sideHidden = typeof force === 'boolean' ? force : !ui.sideHidden;
-    saveUi(); renderUiCss(); placeHandle(); updateFloating();
+    saveUi(); renderUiCss(); placeHandle(); updateFloating(); limparLinha();
     toast(ui.sideHidden ? 'Barra de conversas oculta (Alt+B ou » para mostrar).' : 'Barra de conversas visível.', 1800);
   }
 
@@ -2074,6 +2108,8 @@ Regras obrigatórias:
   const prevCache = new Map();
   const deletedLog = [];
   const DEL_RE = /(esta mensagem foi apagada|mensagem apagada|você apagou esta mensagem|this message was deleted|you deleted this message)/i;
+  // a bolha apagada pode vir com o aviso no lugar do texto; sem este teste, o aviso era guardado por cima do original
+  const DEL_SO = /^\W*(esta mensagem foi apagada|mensagem apagada|você apagou esta mensagem|this message was deleted|you deleted this message)( (por|by) [^\n]{1,60})?\W*$/i;
   function logDeleted(item) {
     if (deletedLog.some(d => d.chat === item.chat && d.text === item.text)) return;
     deletedLog.unshift(item); if (deletedLog.length > 100) deletedLog.pop();
@@ -2091,7 +2127,7 @@ Regras obrigatórias:
     for (const r of msgRows()) {
       const id = r.getAttribute('data-id'); if (!id) continue;
       const t = r.querySelector('.selectable-text');
-      const isDel = !!r.querySelector('[data-icon="recalled"], [data-icon*="revoked"]') || (!t && DEL_RE.test((r.innerText || '').slice(0, 160)));
+      const isDel = !!r.querySelector('[data-icon="recalled"], [data-icon*="revoked"]') || (!t && DEL_RE.test((r.innerText || '').slice(0, 160))) || (!!t && DEL_SO.test((t.innerText || '').trim()));
       if (!isDel) {
         const txt = t ? (t.innerText || '').trim() : '';
         if (txt && (!msgCache.has(id) || msgCache.get(id).text !== txt)) msgCache.set(id, { text: txt, who: whoOf(r), chat, at: Date.now() });
@@ -2320,6 +2356,7 @@ Se a data for relativa (amanhã, sexta), converta. Se não houver data, use a da
     if (!document.body) return;
     safe('lembretes', checkReminders);
     safe('apagadas', scanMessages);
+    safe('linha', limparLinha);
   }, 2000);
   setInterval(() => { if (getSources().length) loadCalendars(false).catch(() => {}); }, 10 * 60e3);
 
