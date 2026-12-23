@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WhatsApp Web - Reescrever (Gaspar)
 // @namespace    gaspar.rad
-// @version      1.18.0
+// @version      1.18.1
 // @description  Reescreve o rascunho com Gemini usando o contexto da conversa (Alt+R) e transcreve áudios com botão em cada mensagem (Alt+T = último tocado). Também: barra de conversas ajustável (largura/zoom/ocultar), limpeza de botões, fixados ilimitados, esconder elementos e privacidade com opções separadas: invisível, digitando, gravando, leitura e desfoque (Alt+S). Nunca envia sozinho.
 // @match        https://web.whatsapp.com/*
 // @updateURL    https://raw.githubusercontent.com/Gaspar-Radio/pacs-plus/main/whatsapp-suite.user.js
@@ -1146,7 +1146,8 @@ Regras obrigatórias:
     }
     if (ui.hideBt) css += '#top-header{display:none !important;} div.two{padding-top:0 !important;} #maintenance-popup{top:0 !important;}';
     if (ui.hideTitle) css += '[data-gz-title],[data-testid="wa-wordmark"]{display:none !important;}';
-    if (ui.sideHidden) css += '[data-gz-side],[data-gz-linha]{display:none !important;}'
+    if (ui.sideHidden) css += '[data-gz-side]{display:none !important;}';
+    if (ui.sideHidden || ui.layoutOn) css += '[data-gz-linha]{display:none !important;}'
       + '[data-gz-borda]{border-left-width:0 !important;border-right-width:0 !important;box-shadow:none !important;outline:none !important;}'
       + '[data-gz-lb]::before,[data-gz-la]::after{display:none !important;}';
     for (const s of ui.hiddenSel) css += `${s}:not([id^="gz-"]):not([id^="gz-"] *){display:none !important;}\n`;
@@ -1197,41 +1198,44 @@ Regras obrigatórias:
     Object.assign(handle.style, { display: '', left: (r.right - 4) + 'px', top: r.top + 'px', height: r.height + 'px' });
   }
 
-  // v1.16.1: com a barra recolhida sobrava uma linha vertical (divisória/borda da coluna). Acha pela forma, não por nome
-  // interno do WhatsApp: fina e alta, entre o menu lateral e a conversa. Só marca; o CSS só age com a barra recolhida.
+  // v1.18.1: com a barra estreitada ou recolhida, sobravam linhas verticais nas posições ORIGINAIS da coluna. São bordas de
+  // camadas do WhatsApp (gavetas vazias) que ficam por cima, na largura antiga. Acha pela forma, não por nome interno:
+  // tudo que é alto, está fora da lista e da conversa, e tem borda lateral, ou é um fio de até 6 px. Nada de conteúdo é escondido.
   const LINHA_AT = ['data-gz-linha', 'data-gz-borda', 'data-gz-lb', 'data-gz-la'];
-  function limparLinha() {
-    const main = document.getElementById('main'), side = document.getElementById('side');
-    if (!ui.sideHidden || !side) {
+  let linhaAt = 0, linhaInfo = [];
+  function limparLinha(ja) {
+    if (ja !== true && Date.now() - linhaAt < 2400) return;
+    linhaAt = Date.now();
+    const main = document.getElementById('main'), side = document.getElementById('side'), pane = side && findPane();
+    if (!(ui.sideHidden || ui.layoutOn) || !pane) {
       for (const a of LINHA_AT) for (const e of document.querySelectorAll('[' + a + ']')) e.removeAttribute(a);
       return;
     }
-    const pane = findPane(), rail = findRail(), raiz = pane && pane.parentElement;
-    if (!raiz || raiz === document.body) return;
-    const alto = h => h > innerHeight * 0.5;
-    const cols = new Set([...raiz.children].filter(e => e !== pane && !(e.id || '').startsWith('gz-')));
-    if (rail) cols.add(rail);
-    for (let e = main; e && e !== raiz && raiz.contains(e); e = e.parentElement) cols.add(e);
-    for (const e of cols) {
-      const r = e.getBoundingClientRect();
-      if (!alto(r.height)) continue;
-      if (r.width > 0 && r.width <= 12 && !(main && e.contains(main)) && e !== rail) { e.setAttribute('data-gz-linha', ''); continue; }
-      e.setAttribute('data-gz-borda', '');
-      for (const [ps, at] of [['::before', 'data-gz-lb'], ['::after', 'data-gz-la']]) {
-        const c = getComputedStyle(e, ps);
-        if (c.content !== 'none' && c.display !== 'none' && parseFloat(c.width) <= 4 && alto(parseFloat(c.height))) e.setAttribute(at, '');
+    const rail = findRail(), alto = h => h > innerHeight * 0.5, info = [];
+    let fila = [[document.getElementById('app') || pane.parentElement, 0]], n = 0;
+    while (fila.length && n < 600) {
+      const [e, prof] = fila.shift(); n++;
+      if (!e || e === pane || (e.id || '').startsWith('gz-')) continue;
+      const r = e.getBoundingClientRect(), contem = e.contains(pane) || (main && e.contains(main));
+      if (alto(r.height)) {
+        const c = getComputedStyle(e);
+        if (!contem && e !== rail && r.width > 0 && r.width <= 6) { e.setAttribute('data-gz-linha', ''); info.push(['fio', Math.round(r.left), prof]); continue; }
+        if (parseFloat(c.borderLeftWidth) > 0 || parseFloat(c.borderRightWidth) > 0 || (!contem && c.boxShadow !== 'none')) { e.setAttribute('data-gz-borda', ''); info.push(['borda', Math.round(r.left), Math.round(r.right), prof]); }
+        for (const [ps, at] of [['::before', 'data-gz-lb'], ['::after', 'data-gz-la']]) {
+          const q = getComputedStyle(e, ps);
+          if (q.content === 'none' || q.display === 'none' || !alto(parseFloat(q.height))) continue;
+          if (parseFloat(q.width) <= 6 || (q.position === 'absolute' && (parseFloat(q.borderLeftWidth) > 0 || parseFloat(q.borderRightWidth) > 0))) { e.setAttribute(at, ''); info.push([ps, Math.round(r.left), prof]); }
+        }
       }
-      if (e === main) continue;
-      for (const f of e.children) {
-        const q = f.getBoundingClientRect();
-        if (q.width > 0 && q.width <= 6 && alto(q.height) && !(main && f.contains(main))) f.setAttribute('data-gz-linha', '');
-      }
+      // não entra na conversa nem no menu; só nas camadas e molduras
+      if (e !== main && e !== rail && prof < 12 && (alto(r.height) || contem)) for (const f of e.children) fila.push([f, prof + 1]);
     }
+    if (info.length) linhaInfo = info.slice(0, 20);
   }
 
   function toggleSide(force) {
     ui.sideHidden = typeof force === 'boolean' ? force : !ui.sideHidden;
-    saveUi(); renderUiCss(); placeHandle(); updateFloating(); limparLinha();
+    saveUi(); renderUiCss(); placeHandle(); updateFloating(); limparLinha(true);
     toast(ui.sideHidden ? 'Barra de conversas oculta (Alt+B ou » para mostrar).' : 'Barra de conversas visível.', 1800);
   }
 
@@ -3312,7 +3316,7 @@ Se a data for relativa (amanhã, sexta), converta. Se não houver data, use a da
     const n = s => { try { return document.querySelectorAll(s).length; } catch (_) { return -1; } };
     let backend = null; try { const b = sinMod('WAWebBackendRuntime'); backend = b && b.isWebDiBackendEnabled ? !!b.isWebDiBackendEnabled() : null; } catch (_) {}
     return { versao: (typeof GM_info !== 'undefined' && GM_info.script) ? GM_info.script.version : '?', wa: (SIN_W.Debug && SIN_W.Debug.VERSION) || null,
-      apagadas: delOk, sinais: pSinais, ativos: Object.assign({}, sinOk), segurou: Object.assign({}, sinN), backendSeparado: backend, tela: pTela,
+      apagadas: delOk, linhas: linhaInfo, larguraTela: innerWidth, sinais: pSinais, ativos: Object.assign({}, sinOk), segurou: Object.assign({}, sinN), backendSeparado: backend, tela: pTela,
       naTela: { linhas: n('#pane-side [role="row"], #pane-side [role="listitem"]'), titulos: n('#pane-side [data-testid="cell-frame-title"]'), previas: n('#pane-side [data-testid="cell-frame-secondary"]'),
         fotos: n('#pane-side img'), mensagens: n('#main [data-id]'), autores: n('#main [data-testid="author"]'), campo: n('#main footer [contenteditable="true"]'),
         audios: n(`#main [data-id]:has(${SEL_AUDIO})`), status: n('.statusList [role="listitem"]'), statusAberto: n('[data-animate-status-viewer]') } };
