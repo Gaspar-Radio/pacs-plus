@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WhatsApp Web - Reescrever (Gaspar)
 // @namespace    gaspar.rad
-// @version      1.17.0
+// @version      1.18.0
 // @description  Reescreve o rascunho com Gemini usando o contexto da conversa (Alt+R) e transcreve áudios com botão em cada mensagem (Alt+T = último tocado). Também: barra de conversas ajustável (largura/zoom/ocultar), limpeza de botões, fixados ilimitados, esconder elementos e privacidade com opções separadas: invisível, digitando, gravando, leitura e desfoque (Alt+S). Nunca envia sozinho.
 // @match        https://web.whatsapp.com/*
 // @updateURL    https://raw.githubusercontent.com/Gaspar-Radio/pacs-plus/main/whatsapp-suite.user.js
@@ -1847,7 +1847,7 @@ Regras obrigatórias:
 
       sec('Mensagens e áudios guardados'),
       chk('Guardar as transcrições de áudio (neste computador e na nuvem, 90 dias) — cada áudio é transcrito uma vez só', () => trLigado(), v => GM_setValue('tr_guardar', !!v)),
-      chk('Recuperar mensagens apagadas (desta aba e da Ponte WA)', () => ui.antiDelete !== false, v => { ui.antiDelete = v; saveUi(); }),
+      chk('Recuperar mensagens apagadas (guarda só as que forem apagadas)', () => ui.antiDelete !== false, v => { ui.antiDelete = v; saveUi(); }),
 
       sec('Sincronizar os 3 computadores (Supabase)'),
       syncSettingsBox(),
@@ -2117,24 +2117,27 @@ Regras obrigatórias:
   // v1.17: apagadas guardadas pelo conector (nuvem, 90 dias) — aparecem em qualquer computador sincronizado
   const delNuvem = { itens: [], porChave: new Map(), at: 0, busy: false, erro: '' };
   const delTipo = { image: '📷 Foto', video: '🎬 Vídeo', audio: '🎤 Áudio', voice: '🎤 Áudio', ptt: '🎤 Áudio', document: '📄 Documento', sticker: 'Figurinha', location: '📍 Localização', contact: '👤 Contato', poll: '📊 Enquete' };
+  // depois de apagada, a mensagem passa a usar o identificador do AVISO (aviso_chave); por isso os dois entram no índice
+  function delIndexar() { delNuvem.porChave = new Map(); for (const x of delNuvem.itens) { delNuvem.porChave.set(x.msg_chave, x); if (x.aviso_chave) delNuvem.porChave.set(x.aviso_chave, x); } }
   async function delCarregar(forcar) {
     if (!ui.antiDelete || !getSb() || delNuvem.busy || (!forcar && Date.now() - delNuvem.at < 60e3)) return;
     delNuvem.busy = true; delNuvem.at = Date.now();
     try {
-      const r = await sbReq('GET', '/rest/v1/wa_apagadas?select=msg_chave,conversa,grupo,autor,tipo,texto,enviada_em,apagada_em,arquivo,arquivo_mime,arquivo_nome,arquivo_kb&order=apagada_em.desc&limit=200', null, await sbToken());
+      const r = await sbReq('GET', '/rest/v1/wa_apagadas?select=msg_chave,aviso_chave,conversa,grupo,autor,tipo,texto,enviada_em,apagada_em,arquivo,arquivo_mime,arquivo_nome,arquivo_kb&order=apagada_em.desc&limit=200', null, await sbToken());
       if (r.status !== 200 || !Array.isArray(r.json)) throw new Error('leitura ' + r.status);
-      delNuvem.itens = r.json; delNuvem.porChave = new Map(r.json.map(x => [x.msg_chave, x])); delNuvem.erro = '';
+      const tem = new Set(r.json.map(x => x.msg_chave));
+      delNuvem.itens = delNuvem.itens.filter(x => x.local && !tem.has(x.msg_chave)).concat(r.json); delIndexar(); delNuvem.erro = '';
     } catch (e) { delNuvem.erro = e.message || 'falha'; }
     delNuvem.busy = false;
   }
   function delArquivoBtn(d) {
     const box = el('div', {});
-    if (!d.arquivo) { if (delTipo[d.tipo] && !d.texto) box.append(el('div', { cls: 'gz-note', text: 'O arquivo não tinha sido guardado antes de ser apagado.' })); return box; }
+    if (!d.arquivo && !d.blob) { if (delTipo[d.tipo] && !d.texto) box.append(el('div', { cls: 'gz-note', text: 'O arquivo não tinha sido guardado antes de ser apagado.' })); return box; }
     const b = el('button', { cls: 'gz-b', style: 'margin-top:4px', text: 'Abrir ' + (delTipo[d.tipo] || 'arquivo') + (d.arquivo_kb ? ` (${d.arquivo_kb} KB)` : ''), onclick: async () => {
       b.disabled = true;
       try {
-        const sb = getSb(), tok = await sbToken();
-        const blob = await new Promise((ok, no) => GM_xmlhttpRequest({ method: 'GET', url: sb.url.replace(/\/+$/, '') + '/storage/v1/object/authenticated/wa-apagadas/' + d.arquivo, responseType: 'blob', timeout: 60000,
+        const sb = getSb(), tok = d.blob ? '' : await sbToken();
+        const blob = d.blob || await new Promise((ok, no) => GM_xmlhttpRequest({ method: 'GET', url: sb.url.replace(/\/+$/, '') + '/storage/v1/object/authenticated/wa-apagadas/' + d.arquivo, responseType: 'blob', timeout: 60000,
           headers: { apikey: sb.key, Authorization: 'Bearer ' + tok }, onload: r => (r.status === 200 ? ok(r.response) : no(new Error('arquivo ' + r.status))), onerror: () => no(new Error('sem conexão')), ontimeout: () => no(new Error('demorou demais')) }));
         const mime = d.arquivo_mime || 'application/octet-stream', url = URL.createObjectURL(new Blob([blob], { type: mime }));
         const st = 'max-width:100%;max-height:320px;margin-top:4px;display:block';
@@ -2172,7 +2175,7 @@ Regras obrigatórias:
         } else if (!c && !r.querySelector(':scope > .gz-del')) {
           const d = delDaNuvem(id);
           if (d) r.append(el('div', { cls: 'gz-tr gz-del' },
-            el('div', { cls: 'gz-tr-h' }, el('span', { text: '🗑️ Mensagem apagada — recuperada pela Ponte WA' })), d.texto ? el('div', { text: d.texto }) : null, delArquivoBtn(d)));
+            el('div', { cls: 'gz-tr-h' }, el('span', { text: '🗑️ Mensagem apagada — recuperada' })), d.texto ? el('div', { text: d.texto }) : null, delArquivoBtn(d)));
           else if (!id.startsWith('true_')) delCarregar(false);
         }
       }
@@ -2289,8 +2292,9 @@ Regras obrigatórias:
     const nu = el('div', {});
     const desenhar = () => {
       nu.textContent = '';
-      nu.append(el('div', { cls: 'gz-sec', text: 'Recuperadas pela Ponte WA (90 dias)' }));
-      if (!getSb()) return nu.append(el('div', { cls: 'gz-note', text: 'Conecte a sincronização em Ajustes (Alt+S) para ver aqui.' }));
+      nu.append(el('div', { cls: 'gz-sec', text: 'Recuperadas (90 dias)' }));
+      nu.append(el('div', { cls: 'gz-note', text: delEstado() }));
+      if (!getSb()) nu.append(el('div', { cls: 'gz-note', text: 'Sincronização desligada neste computador: o que for apagado aparece só aqui e some ao fechar a aba. Conecte em Ajustes (Alt+S) para guardar.' }));
       if (delNuvem.erro) nu.append(el('div', { cls: 'gz-note', text: '⚠️ Não consegui ler a nuvem: ' + delNuvem.erro }));
       if (!delNuvem.itens.length && !delNuvem.erro) nu.append(el('div', { cls: 'gz-note', text: 'Nenhuma mensagem apagada guardada ainda (ou carregando).' }));
       for (const d of delNuvem.itens) nu.append(el('div', { cls: 'gz-del-i' },
@@ -3308,7 +3312,7 @@ Se a data for relativa (amanhã, sexta), converta. Se não houver data, use a da
     const n = s => { try { return document.querySelectorAll(s).length; } catch (_) { return -1; } };
     let backend = null; try { const b = sinMod('WAWebBackendRuntime'); backend = b && b.isWebDiBackendEnabled ? !!b.isWebDiBackendEnabled() : null; } catch (_) {}
     return { versao: (typeof GM_info !== 'undefined' && GM_info.script) ? GM_info.script.version : '?', wa: (SIN_W.Debug && SIN_W.Debug.VERSION) || null,
-      sinais: pSinais, ativos: Object.assign({}, sinOk), segurou: Object.assign({}, sinN), backendSeparado: backend, tela: pTela,
+      apagadas: delOk, sinais: pSinais, ativos: Object.assign({}, sinOk), segurou: Object.assign({}, sinN), backendSeparado: backend, tela: pTela,
       naTela: { linhas: n('#pane-side [role="row"], #pane-side [role="listitem"]'), titulos: n('#pane-side [data-testid="cell-frame-title"]'), previas: n('#pane-side [data-testid="cell-frame-secondary"]'),
         fotos: n('#pane-side img'), mensagens: n('#main [data-id]'), autores: n('#main [data-testid="author"]'), campo: n('#main footer [contenteditable="true"]'),
         audios: n(`#main [data-id]:has(${SEL_AUDIO})`), status: n('.statusList [role="listitem"]'), statusAberto: n('[data-animate-status-viewer]') } };
@@ -3326,5 +3330,112 @@ Se a data for relativa (amanhã, sexta), converta. Se não houver data, use a da
     safe('sinais', sinaisAplicar);
   }, 1000);
   if (typeof unsafeWindow !== 'undefined' && unsafeWindow.__GZ_TEST__) unsafeWindow.__GZ_TEST__.priv = { sinaisAplicar, sinaisDiag, sinEstado, setSinal, setTela, toggleTela, cssPriv, lerSinais, lerTela, ok: sinOk, n: sinN };
+
+  // =====================================================================
+  // 18. MENSAGENS APAGADAS, NA ORIGEM  (v1.18 — 23/12/2026)
+  // Toda exclusão que chega (conversa aberta, fechada, silenciada ou arquivada) passa por
+  // WAWebDBProcessRevokeMsgs.processRevokeMsgs*, ANTES de o WhatsApp remover o texto do banco do navegador.
+  // Aqui só se lê a mensagem indicada na ordem e se guarda ela. Nenhuma conversa é copiada. A exclusão segue normal.
+  //  • não lê histórico, não toca nas mensagens que você mesmo enviou, nem em status, canais e visualização única;
+  //  • a ordem espera no máximo 2,5 s pela leitura; com erro, segue o original;
+  //  • depende de o WhatsApp Web estar aberto quando a ordem chega.
+  // =====================================================================
+  const DEL_FN = ['processRevokeMsgsAndGetCleanupEligibleKeys', 'processRevokeMsgs', 'processRevokeMsgsWithOutcome'];
+  const delOk = { ligado: false, vistas: 0, guardadas: 0, semTexto: 0, erros: 0, ultimoErro: '' };
+  const delMidia = new Set(['image', 'video', 'audio', 'ptt', 'document', 'sticker', 'ptv']);
+  function delEstado() {
+    if (ui.antiDelete === false) return 'Desligado.';
+    return delOk.ligado ? `✅ Vigiando neste computador · ${delOk.guardadas} recuperada(s) desde que a página abriu` : '⏳ Ainda não ativo neste computador (ou não encontrado nesta versão do WhatsApp).';
+  }
+  function delChave(k) { return (k && typeof k === 'object' && typeof k.id === 'string' && k.id) || String(k || '').split('_')[2] || ''; }
+  async function delLer(ordens) {
+    const alvo = ordens.filter(o => o && o.revokeMsgKey && !o.revokeMsgKey.fromMe && !/@(broadcast|newsletter)/.test(String(o.revokeMsgKey.remote || o.revokeMsgKey)));
+    if (!alvo.length) return [];
+    delOk.vistas += alvo.length;
+    const alt = sinMod('WAWebLidMigrationUtils'), ser = sinMod('WAWebDBMessageSerialization');
+    const pares = alvo.map(o => { const ks = [String(o.revokeMsgKey)]; try { const a = alt && alt.getAlternateMsgKey(o.revokeMsgKey); if (a) ks.push(String(a)); } catch (_) {} return ks; });
+    const linhas = await sinMod('WAWebSchemaMessage').getMessageTable().bulkGet(pares.flat()); // sem o 2º parâmetro = já decifrado
+    const porId = new Map(linhas.filter(Boolean).map(l => [String(l.id), l])), out = [];
+    alvo.forEach((o, i) => {
+      const l = pares[i].map(k => porId.get(k)).find(Boolean);
+      if (!l || l.type === 'revoked' || l.type === 'ciphertext' || l.isViewOnce) return;
+      let m = l; try { if (ser) m = ser.messageFromDbRow(l) || l; } catch (_) {}
+      out.push({ o, m });
+    });
+    return out;
+  }
+  function delMontar({ o, m }) {
+    const nome = f => { try { return f() || null; } catch (_) { return null; } };
+    const rem = o.revokeMsgKey.remote, chat = nome(() => sinMod('WAWebChatCollection').ChatCollection.get(rem));
+    const midia = delMidia.has(m.type);
+    const texto = midia ? m.caption : m.type === 'poll_creation' ? m.pollName : m.type === 'location' ? [m.title || m.loc, m.lat != null ? `${m.lat}, ${m.lng}` : ''].filter(Boolean).join(' · ') : m.type === 'vcard' ? m.vcardFormattedName : m.body; // em mídia, body é a miniatura
+    return { msg_chave: delChave(o.revokeMsgKey), aviso_chave: delChave(o.newMsgKey) || null, conversa: nome(() => chat.formattedTitle) || nome(() => chat.name) || m.notifyName || null,
+      grupo: /@g\.us/.test(String(rem)), autor: m.notifyName || null, tipo: m.type === 'chat' ? 'text' : m.type, texto: typeof texto === 'string' ? texto.slice(0, 60000) : null,
+      enviada_em: m.t ? new Date(m.t * 1000).toISOString() : null, apagada_em: new Date(o.revokeTimestamp ? o.revokeTimestamp * 1000 : Date.now()).toISOString(), arquivo_nome: m.filename || null };
+  }
+  function delHttp(method, path, data, tipo, extra) {
+    const sb = getSb();
+    return sbToken().then(tok => new Promise((ok, no) => GM_xmlhttpRequest({ method, url: sb.url.replace(/\/+$/, '') + path, data, timeout: 60000,
+      headers: Object.assign({ apikey: sb.key, Authorization: 'Bearer ' + tok, 'Content-Type': tipo }, extra || {}),
+      onload: r => (r.status < 300 || r.status === 409 ? ok(r) : no(new Error('nuvem ' + r.status))), onerror: () => no(new Error('sem conexão')), ontimeout: () => no(new Error('demorou')) })));
+  }
+  // fila só com as apagadas que ainda não subiram (sem rede ou sessão vencida)
+  let delSubindo = null;
+  function delSubir() { return delSubindo || (delSubindo = delSubirJa().finally(() => { delSubindo = null; })); }
+  async function delSubirJa() {
+    if (!getSb() || !GM_getValue('del_fila', []).length) return;
+    await sbToken(); const uid = (getSb() || {}).uid; if (!uid) return;
+    // repete até esvaziar: outra exclusão pode entrar na fila durante o envio
+    for (let n = 0; n < 20; n++) {
+      const lote = GM_getValue('del_fila', []).slice(0, 50);
+      if (!lote.length) return;
+      await delHttp('POST', '/rest/v1/wa_apagadas?on_conflict=user_id,msg_chave', JSON.stringify(lote.map(x => Object.assign({ user_id: uid }, x))), 'application/json', { Prefer: 'resolution=ignore-duplicates,return=minimal' });
+      const foi = new Set(lote.map(x => x.msg_chave));
+      GM_setValue('del_fila', GM_getValue('del_fila', []).filter(x => !foi.has(x.msg_chave)));
+    }
+  }
+  async function delArquivo(item, m) {
+    if (!delMidia.has(m.type) || !m.directPath || !m.mediaKey || Number(m.size) > 15 * 1048576) return;
+    const dm = sinMod('WAWebDownloadManager').downloadManager;
+    const qpl = new Proxy({}, { get: (t, p) => (p === 'then' ? undefined : () => undefined) });
+    const ab = new AbortController(); setTimeout(() => ab.abort(), 60000);
+    const buf = await dm.downloadAndMaybeDecrypt({ directPath: m.directPath, encFilehash: m.encFilehash, filehash: m.filehash, mediaKey: m.mediaKey, mediaKeyTimestamp: m.mediaKeyTimestamp, type: m.type, mimetype: m.mimetype, signal: ab.signal, downloadQpl: qpl });
+    const mime = String(m.mimetype || 'application/octet-stream').split(';')[0], blob = new Blob([buf], { type: mime });
+    if (!blob.size) return;
+    item.blob = blob; item.arquivo_mime = mime; item.arquivo_kb = Math.ceil(blob.size / 1024);
+    if (!getSb()) return;
+    await delSubir(); await sbToken();
+    const uid = getSb().uid, nome = uid + '/' + item.msg_chave;
+    await delHttp('POST', '/storage/v1/object/wa-apagadas/' + nome, blob, mime);
+    await delHttp('PATCH', `/rest/v1/wa_apagadas?user_id=eq.${uid}&msg_chave=eq.${encodeURIComponent(item.msg_chave)}`, JSON.stringify({ arquivo: nome, arquivo_mime: mime, arquivo_kb: item.arquivo_kb }), 'application/json', { Prefer: 'return=minimal' });
+  }
+  function delErro(e) { delOk.erros++; delOk.ultimoErro = String((e && e.message) || e).replace(/\d{6,}/g, '#').slice(0, 120); }
+  function delGuardar(achadas) {
+    for (const a of achadas) {
+      const linha = delMontar(a);
+      if (!linha.msg_chave || delNuvem.itens.some(x => x.msg_chave === linha.msg_chave)) continue;
+      if (!linha.texto && !delMidia.has(a.m.type)) { delOk.semTexto++; continue; }
+      const item = Object.assign({ local: true }, linha);
+      delNuvem.itens.unshift(item); delIndexar(); delOk.guardadas++;
+      if (getSb()) { const f = GM_getValue('del_fila', []); f.push(linha); GM_setValue('del_fila', f.slice(-200)); }
+      delArquivo(item, a.m).catch(delErro);
+    }
+    delSubir().catch(delErro);
+  }
+  function delLigar() {
+    if (gzDup || !gzSouDono() || !document.getElementById('pane-side')) return;
+    let sep = false; try { const b = sinMod('WAWebBackendRuntime'); sep = !!(b && b.isWebDiBackendEnabled()); } catch (_) {}
+    const espera = orig => async function (ordens) {
+      if (ui.antiDelete !== false && Array.isArray(ordens)) {
+        try { delGuardar(await Promise.race([delLer(ordens), new Promise((_, no) => setTimeout(() => no(new Error('leitura demorou')), 2500))])); } catch (e) { delErro(e); }
+      }
+      return orig.apply(this, arguments);
+    };
+    const r = DEL_FN.map(f => sinTrocar('WAWebDBProcessRevokeMsgs', f, espera));
+    delOk.ligado = r[0] && !!sinMod('WAWebSchemaMessage') && !sep;
+  }
+  let delTick = 0;
+  setInterval(() => { delTick++; if (!delOk.ligado || delTick % 10 === 0) safe('apagadas-origem', delLigar); if (delTick % 60 === 0) delSubir().catch(delErro); }, 1000);
+  if (typeof unsafeWindow !== 'undefined' && unsafeWindow.__GZ_TEST__) unsafeWindow.__GZ_TEST__.del = { delOk, delNuvem, delLer, delMontar, delLigar };
 
 })();
