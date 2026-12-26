@@ -106,6 +106,16 @@ h2{font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut)
 .audtop{display:flex;gap:6px;margin-bottom:8px}.audtop input{flex:1}.audtop button{flex:none;padding:0 12px;border-radius:10px;border:1px solid var(--ln);background:var(--card);font-weight:600}
 .atom{display:flex;gap:6px;overflow-x:auto;margin-top:8px;scrollbar-width:none}.atom::-webkit-scrollbar{display:none}
 .atom .chip.on{background:var(--pri);color:#fff;border-color:var(--pri)}
+/* v1.7.0 — digitar, ditar, editar e corrigir um ponto */
+.seg.u2{grid-template-columns:1fr 1fr;margin:0}
+.camp{display:flex;gap:6px;align-items:flex-end;margin-top:8px}.camp textarea{flex:1;min-width:0;margin:0;resize:none}
+.aud textarea{font-size:16px;line-height:1.4}
+.mic{flex:none;min-width:44px;height:44px;padding:0 10px;border-radius:12px;border:1px solid var(--ln);background:var(--bg);color:var(--pri);display:flex;align-items:center;justify-content:center}
+.mic.on{background:#dc2626;border-color:#dc2626;color:#fff}.mic b{font-size:14px;font-variant-numeric:tabular-nums}
+.aud .bx .ed{margin:2px 0 0;resize:none}
+.aud .bx.edx{white-space:normal}.aud .bx .lb{display:block;margin:12px 0 -4px}
+.aud .mud{font-size:12px;color:var(--mut);margin-top:6px}
+.aud .ac button{min-height:40px}
 /* v1.4.0 — saídas, anotações, gestão (vagas / financeiro) */
 .per.s{background:#64748b}
 textarea{font:inherit;color:var(--tx);background:var(--card);border:1px solid var(--ln);border-radius:10px;padding:10px 12px;width:100%;margin-top:8px;resize:vertical}
@@ -138,7 +148,7 @@ textarea{font:inherit;color:var(--tx);background:var(--card);border:1px solid va
 // com login (RLS = authenticated). Grava com PATCH por id (só os campos da
 // ação), para não sobrescrever o que os PCs/integração PACS gravaram.
 // =====================================================================
-const VERSAO = '1.6.0';
+const VERSAO = '1.7.0';
 const K = { cfg: 'agapp_cfg_v1', ses: 'agapp_sessao_v1', cache: 'agapp_cache_v1', fila: 'agapp_fila_v1', tab: 'agapp_tab_v1', gest: 'agapp_gestao_v1' };
 const TABELA = 'agenda_exames';
 const $ = s => document.querySelector(s);
@@ -917,10 +927,12 @@ ${linhas ? `<table class="tbl"><tr><th>Prazo</th><th class="num">Laudos</th><th 
         clearTimeout(S.lpT); S.lpT = setTimeout(() => { if (S.tab === 'laudos' && !document.hidden) telaLaudos(); }, 60000);
     } catch (e) { tela.innerHTML = `<main><div class="vazio">Erro: ${esc(e.message)}</div></main>`; }
 }
-// v1.6.0 — 🎙 Áudios: o que os Atalhos do iPhone já transcreveram (função transcrever-atalho, tabela atalho_transcricoes).
-// Nada disso fica guardado no aparelho: a lista vem da nuvem a cada abertura. Resumo e resposta são gerados sob pedido.
+// v1.7.0 — 🎙 Áudios e respostas: digitar/colar/ditar, resposta editável e correção de um ponto só.
+// A lista vem da nuvem a cada abertura; nada fica guardado no aparelho. O ditado do microfone vira texto e não é salvo.
 const AUD_TONS = [['', 'Padrão'], ['1', 'Colega médico'], ['2', 'Curta'], ['3', 'Formal'], ['4', 'Paciente'], ['6', 'Família']];
 const AUD_MAX = 15 * 1024 * 1024;
+const MIC_MAX = 180; // segundos
+const IC_MIC = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>';
 async function audApi(qs, o = {}, tentativa = 1) {
     const c = cfg(); if (!c) throw new Error('App não configurado');
     const h = { Authorization: 'Bearer ' + await token() }; if (o.ct) h['content-type'] = o.ct;
@@ -933,74 +945,146 @@ async function audApi(qs, o = {}, tentativa = 1) {
     if (!o.json) return txt;
     try { return JSON.parse(txt); } catch (e) { throw new Error('Resposta inesperada da nuvem'); }
 }
+const audJson = (qs, corpo) => audApi(qs, { json: true, ct: 'application/json', body: JSON.stringify(corpo || {}) });
 async function audCopiar(t, aviso) {
     try { await navigator.clipboard.writeText(String(t || '')); toast(aviso || 'Copiado.'); }
     catch (e) { toast('Não deu para copiar: segure o dedo no texto e escolha Copiar.', 3500); }
 }
 function audQuando(iso) { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }); }
+const audMic = (alvo, nome) => `<button type="button" class="mic" data-mic="${alvo}" aria-label="Ditar ${nome}">${IC_MIC}</button>`;
+const audTons = A => `<div class="atom">${AUD_TONS.map(([k, n]) => `<button class="chip${A.tom === k ? ' on' : ''}" data-tom="${k}">${n}</button>`).join('')}</div>`;
+/** "7h30 → 8h": mostra só as palavras que mudaram em cada troca. */
+function audMudou(lista) {
+    return (lista || []).slice(0, 4).map(x => {
+        const a = String(x.de || '').split(/\s+/).filter(Boolean), b = String(x.para || '').split(/\s+/).filter(Boolean);
+        while (a.length && b.length && a[0] === b[0]) { a.shift(); b.shift(); }
+        while (a.length && b.length && a[a.length - 1] === b[b.length - 1]) { a.pop(); b.pop(); }
+        const c = v => { const t = v.join(' ').replace(/^[\s,.;:!?]+|[\s,.;:!?]+$/g, '') || v.join(' '); return t.length > 60 ? t.slice(0, 57) + '…' : t; };
+        return !a.length && !b.length ? '' : !b.length ? `tirou “${c(a)}”` : !a.length ? `acrescentou “${c(b)}”` : `“${c(a)}” → “${c(b)}”`;
+    }).filter(Boolean).join(' · ');
+}
 function audHtml(A) {
+    const meu = A.comp.meu;
     const cartao = i => {
-        const ocup = A.ocup === i.hash, aberto = A.aberto === i.hash, longo = String(i.texto || '').length > 380 && !A.todo[i.hash];
-        return `<div class="card aud" data-h="${esc(i.hash)}">
-<div class="cab"><span>${i.origem === 'texto' ? '💬 texto' : '🎙 áudio'} · ${esc(audQuando(i.atualizado_em))}${ocup ? ' · <b>trabalhando…</b>' : ''}</span><button class="delx" data-a="apagar" aria-label="Apagar esta transcrição">🗑</button></div>
+        const h = i.hash, ocup = A.ocup === h, painel = A.aberto === h, foco = A.foco === h && i.resposta, dis = ocup ? ' disabled' : '';
+        const longo = String(i.texto || '').length > 380 && !A.todo[h];
+        const pronta = !i.resposta ? '' : foco ? `<div class="bx rp edx"><small>Mensagem pronta · toque para editar</small>
+<textarea class="ed" data-ed aria-label="Mensagem pronta"${dis}>${esc(i.resposta)}</textarea>
+${A.mudou[h] ? `<div class="mud">Mudou: ${esc(A.mudou[h])}</div>` : ''}
+<div class="ac"><button class="pri" data-a="copresp"${dis}>Copiar</button>${(A.undo[h] || []).length ? `<button data-a="desfazer"${dis}>↩ Desfazer</button>` : ''}</div>
+<small class="lb">Corrigir só um ponto</small>
+<div class="camp"><textarea data-corr rows="1" maxlength="1000" placeholder="Troque 7h30 por 8h" aria-label="Correção">${esc(A.corr[h] || '')}</textarea>${audMic('corr', 'a correção')}</div>
+<div class="ac"><button data-a="ajustar"${dis}>${ocup ? 'Corrigindo…' : 'Aplicar correção'}</button></div></div>`
+            : `<div class="bx rp"><small>Mensagem pronta${i.ideia ? ' · sua ideia: ' + esc(i.ideia) : ''}</small>${esc(i.resposta)}</div>`;
+        const acoes = painel ? `<div class="camp"><textarea id="aud-ideia" rows="2" maxlength="1000" placeholder="O que você quer responder? (opcional) Ex.: pode encaixar às 7h30, jejum de 8 h" aria-label="O que você quer responder">${esc(A.ideia || '')}</textarea>${audMic('ideia', 'a sua ideia')}</div>
+${audTons(A)}
+<div class="ac"><button class="pri" data-a="gerar"${dis}>${ocup ? 'Escrevendo…' : 'Criar resposta'}</button><button data-a="fechar"${dis}>Cancelar</button></div>`
+            : `<div class="ac">${i.resposta && !foco ? `<button class="pri" data-a="copresp"${dis}>Copiar pronta</button><button data-a="editar"${dis}>Editar ou corrigir</button>` : ''}<button data-a="responder"${dis}>${i.resposta ? 'Outra resposta' : 'Responder'}</button><button data-a="escrever"${dis}>É meu: ajeitar</button><button data-a="resumir"${dis}>${i.resumo ? 'Refazer resumo' : 'Resumir'}</button><button data-a="coptxt">Copiar texto</button>${longo ? '<button data-a="todo">Ver tudo</button>' : ''}</div>`;
+        return `<div class="card aud" data-h="${esc(h)}">
+<div class="cab"><span>${i.origem === 'texto' ? '💬 texto' : '🎙 áudio'} · ${esc(audQuando(i.atualizado_em))}${ocup ? ' · <b>trabalhando…</b>' : ''}</span><button class="delx" data-a="apagar" aria-label="Apagar este item"${dis}>🗑</button></div>
 <p class="${longo ? 'rec' : ''}">${esc(i.texto)}</p>
 ${i.resumo ? `<div class="bx"><small>Resumo</small>${esc(i.resumo)}</div>` : ''}
-${i.resposta ? `<div class="bx rp"><small>Resposta sugerida${i.ideia ? ' · sua ideia: ' + esc(i.ideia) : ''}</small>${esc(i.resposta)}</div>` : ''}
-${aberto ? `<textarea id="aud-ideia" rows="2" maxlength="1000" placeholder="O que você quer dizer? (opcional) Ex.: pode encaixar às 7h30, jejum de 8 h">${esc(A.ideia || '')}</textarea>
-<div class="atom">${AUD_TONS.map(([k, n]) => `<button class="chip${A.tom === k ? ' on' : ''}" data-tom="${k}">${n}</button>`).join('')}</div>
-<div class="ac"><button class="pri" data-a="gerar"${ocup ? ' disabled' : ''}>Gerar resposta</button><button data-a="fechar">Cancelar</button></div>`
-        : `<div class="ac">${i.resposta ? '<button class="pri" data-a="copresp">Copiar resposta</button>' : ''}<button data-a="responder"${ocup ? ' disabled' : ''}>${i.resposta ? 'Outra resposta' : '✍️ Responder'}</button><button data-a="resumir"${ocup ? ' disabled' : ''}>${i.resumo ? 'Refazer resumo' : 'Resumir'}</button><button data-a="coptxt">Copiar texto</button>${longo ? '<button data-a="todo">Ver tudo</button>' : ''}</div>`}
+${pronta}${acoes}
 </div>`;
     };
-    return `<main><div class="audtop"><input id="aud-busca" type="search" placeholder="Buscar palavra nas transcrições" value="${esc(A.busca)}"><button id="aud-arq-b" aria-label="Transcrever um arquivo de áudio">📎</button><button id="aud-rel" aria-label="Atualizar">↻</button></div>
+    return `<main>
+<div class="card aud novo">
+<div class="seg u2"><button data-cm="0" class="${meu ? '' : 'on'}">Mensagem que recebi</button><button data-cm="1" class="${meu ? 'on' : ''}">Mensagem minha</button></div>
+<div class="camp"><textarea id="aud-novo" rows="2" maxlength="20000" placeholder="${meu ? 'Digite ou dite do seu jeito. Eu ajeito o texto.' : 'Cole, digite ou dite o que te mandaram.'}" aria-label="${meu ? 'Mensagem minha' : 'Mensagem que recebi'}">${esc(A.comp.txt)}</textarea>${audMic('novo', 'a mensagem')}</div>
+${meu ? audTons(A) : ''}
+<div class="ac"><button class="pri" data-n="ir"${A.enviando ? ' disabled' : ''}>${A.enviando ? 'Enviando…' : meu ? 'Ajeitar texto' : 'Responder'}</button><button data-n="guardar"${A.enviando ? ' disabled' : ''}>Só guardar</button><button data-n="arq"${A.enviando ? ' disabled' : ''}>📎 Áudio</button></div>
 <input id="aud-arq" type="file" accept="audio/*,.ogg,.opus,.m4a,.mp3,.wav" hidden>
-${A.enviando ? '<div class="vazio">Transcrevendo o arquivo…</div>' : ''}
-${A.itens.length ? A.itens.map(cartao).join('') : `<div class="vazio">${A.busca ? 'Nada encontrado com essa palavra.' : 'Nenhuma transcrição salva ainda.<br>No WhatsApp: segure o áudio → Encaminhar/Compartilhar → Transcrever Gemini.'}</div>`}
-<div class="note">Tudo o que os Atalhos do iPhone transcrevem fica salvo aqui por ${A.dias} dias (só o texto, nunca o áudio). Compartilhar o mesmo áudio de novo não transcreve outra vez. A resposta é uma sugestão: confira antes de enviar; o que estiver entre [colchetes] é para você completar.</div></main>`;
+</div>
+<div class="audtop"><input id="aud-busca" type="search" placeholder="Buscar nos textos salvos" value="${esc(A.busca)}"><button id="aud-rel" aria-label="Atualizar">↻</button></div>
+${A.itens.length ? A.itens.map(cartao).join('') : `<div class="vazio">${A.busca ? 'Nada encontrado com essa palavra.' : 'Nada salvo ainda.<br>No WhatsApp: segure o áudio → Encaminhar → compartilhar → Transcrever Gemini.'}</div>`}
+<div class="note">Os textos ficam salvos por ${A.dias} dias (nunca o áudio). Confira antes de enviar; o que estiver entre [colchetes] é para você completar.</div></main>`;
 }
+function audAltura(el) { el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight + 2, 420) + 'px'; }
 function pintarAudios() {
     const A = S.aud, tela = $('#tela'); if (!A || S.tab !== 'audios') return;
+    if (A.rec) return; // gravando: não redesenhar por baixo do botão
     const foco = document.activeElement && document.activeElement.id === 'aud-busca';
     tela.innerHTML = audHtml(A);
     const b = $('#aud-busca');
     if (foco) { b.focus(); b.setSelectionRange(b.value.length, b.value.length); }
     b.oninput = () => { A.busca = b.value.trim(); clearTimeout(A.bT); A.bT = setTimeout(() => telaAudios(true), 500); };
-    $('#aud-rel').onclick = () => telaAudios();
-    $('#aud-arq-b').onclick = () => $('#aud-arq').click();
+    $('#aud-rel').onclick = () => telaAudios(true);
     $('#aud-arq').onchange = e => { const f = e.target.files && e.target.files[0]; if (f) audEnviar(f); };
-    const idea = $('#aud-ideia'); if (idea) idea.oninput = () => { A.ideia = idea.value; };
-    tela.querySelectorAll('.aud').forEach(card => {
+    const novo = $('#aud-novo'); novo.oninput = () => { A.comp.txt = novo.value; audAltura(novo); };
+    tela.querySelectorAll('[data-cm]').forEach(x => { x.onclick = () => { if (audLivre()) { A.comp.meu = x.dataset.cm === '1'; pintarAudios(); } }; });
+    tela.querySelectorAll('[data-n]').forEach(x => { x.onclick = () => { if (!audLivre()) return; if (x.dataset.n === 'arq') $('#aud-arq').click(); else audNovo(x.dataset.n === 'ir'); }; });
+    tela.querySelectorAll('[data-tom]').forEach(c => { c.onclick = () => { if (audLivre()) { A.tom = c.dataset.tom; pintarAudios(); } }; });
+    const idea = $('#aud-ideia'); if (idea) idea.oninput = () => { A.ideia = idea.value; audAltura(idea); };
+    tela.querySelectorAll('.aud[data-h]').forEach(card => {
         const h = card.dataset.h, it = A.itens.find(x => x.hash === h); if (!it) return;
-        card.querySelectorAll('[data-tom]').forEach(c => { c.onclick = () => { A.tom = c.dataset.tom; pintarAudios(); }; });
-        card.querySelectorAll('[data-a]').forEach(bt => { bt.onclick = () => audAcao(bt.dataset.a, it); });
+        const ed = card.querySelector('[data-ed]'), co = card.querySelector('[data-corr]');
+        if (ed) { ed.oninput = () => { it.resposta = ed.value; it.mexida = true; audAltura(ed); }; ed.onchange = () => audSalvar(it); }
+        if (co) co.oninput = () => { A.corr[h] = co.value; audAltura(co); };
+        card.querySelectorAll('[data-a]').forEach(bt => { bt.onclick = () => { if (audLivre()) audAcao(bt.dataset.a, it); }; });
     });
+    tela.querySelectorAll('[data-mic]').forEach(m => { m.onclick = () => micTocar(m); });
+    tela.querySelectorAll('.aud textarea').forEach(audAltura);
+}
+function audLivre() { if (S.aud && S.aud.rec) { toast('Toque no microfone vermelho para terminar o ditado.'); return false; } return true; }
+/** Guarda na nuvem o que foi editado à mão (uma vez por mudança). */
+async function audSalvar(it) {
+    if (!it.mexida || !String(it.resposta || '').trim()) return;
+    it.mexida = false;
+    try { await audJson('acao=salvar&hash=' + it.hash, { resposta: it.resposta }); } catch (e) { it.mexida = true; }
 }
 async function audAcao(a, it) {
-    const A = S.aud;
-    if (a === 'coptxt') return audCopiar(it.texto, 'Transcrição copiada.');
-    if (a === 'copresp') return audCopiar(it.resposta, 'Resposta copiada — é só colar no WhatsApp.');
-    if (a === 'todo') { A.todo[it.hash] = true; return pintarAudios(); }
-    if (a === 'responder') { A.aberto = it.hash; A.ideia = ''; return pintarAudios(); }
+    const A = S.aud, h = it.hash;
+    if (a === 'coptxt') return audCopiar(it.texto, 'Texto copiado.');
+    if (a === 'copresp') { await audCopiar(it.resposta, 'Copiada. É só colar no WhatsApp.'); return audSalvar(it); }
+    if (a === 'todo') { A.todo[h] = true; return pintarAudios(); }
+    if (a === 'editar') { A.foco = h; A.aberto = null; return pintarAudios(); }
+    if (a === 'responder') { A.aberto = h; A.foco = null; A.ideia = ''; return pintarAudios(); }
     if (a === 'fechar') { A.aberto = null; return pintarAudios(); }
+    if (a === 'desfazer') {
+        const ant = (A.undo[h] || []).pop(); if (ant == null) return;
+        it.resposta = ant; it.mexida = true; delete A.mudou[h]; pintarAudios(); return audSalvar(it);
+    }
     if (a === 'apagar') {
-        if (!confirm('Apagar esta transcrição salva? Não dá para desfazer.')) return;
-        try { await audApi('acao=apagar&hash=' + it.hash); A.itens = A.itens.filter(x => x.hash !== it.hash); toast('Apagada.'); } catch (e) { toast('Erro: ' + e.message, 4000); }
+        if (!confirm('Apagar este item salvo? Não dá para desfazer.')) return;
+        try { await audApi('acao=apagar&hash=' + h); A.itens = A.itens.filter(x => x.hash !== h); toast('Apagado.'); } catch (e) { toast('Erro: ' + e.message, 4000); }
         return pintarAudios();
     }
     if (A.ocup) return;
-    A.ocup = it.hash; pintarAudios();
+    const antes = it.resposta || '', corr = String(A.corr[h] || '').trim();
+    if (a === 'ajustar' && !corr) return toast('Escreva ou dite a correção primeiro.');
+    A.ocup = h; pintarAudios();
     try {
         if (a === 'resumir') {
-            const j = await audApi('acao=resumir&formato=json&hash=' + it.hash + (it.resumo ? '&refazer=1' : ''), { json: true, ct: 'application/json', body: '{}' });
-            it.resumo = j.resumo;
-        } else if (a === 'gerar') {
-            const ideia = String(A.ideia || '').trim();
-            const j = await audApi('acao=responder&formato=json&hash=' + it.hash + (A.tom ? '&tom=' + A.tom : ''), { json: true, ct: 'application/json', body: JSON.stringify({ ideia }) });
-            it.resposta = j.resposta; it.ideia = ideia; A.aberto = null; A.ideia = '';
-            toast('Resposta pronta: toque em Copiar resposta.');
+            it.resumo = (await audJson('acao=resumir&formato=json&hash=' + h + (it.resumo ? '&refazer=1' : ''))).resumo;
+        } else if (a === 'ajustar') {
+            const j = await audJson('acao=ajustar&hash=' + h, { texto: antes, correcao: corr });
+            (A.undo[h] = A.undo[h] || []).push(antes); it.resposta = j.resposta; it.mexida = false; A.corr[h] = '';
+            A.mudou[h] = j.trocas ? audMudou(j.lista) : 'texto refeito por inteiro';
+        } else {
+            const ideia = a === 'gerar' ? String(A.ideia || '').trim() : '';
+            const j = await audJson(`acao=${a === 'gerar' ? 'responder' : 'escrever'}&formato=json&hash=${h}${A.tom ? '&tom=' + A.tom : ''}`, { ideia });
+            if (antes) (A.undo[h] = A.undo[h] || []).push(antes);
+            it.resposta = j.resposta; it.ideia = ideia; it.mexida = false; delete A.mudou[h]; A.aberto = null; A.ideia = ''; A.foco = h;
         }
     } catch (e) { toast('Erro: ' + e.message, 4500); }
     finally { A.ocup = null; pintarAudios(); }
+}
+/** Texto digitado, colado ou ditado no campo de cima. */
+async function audNovo(ir) {
+    const A = S.aud, txt = String(A.comp.txt || '').trim(); if (A.enviando) return;
+    if (txt.length < 2) return toast('Escreva, cole ou dite a mensagem primeiro.');
+    A.enviando = true; pintarAudios();
+    let it = null;
+    try {
+        const j = await audApi('acao=transcrever&formato=json', { json: true, ct: 'text/plain; charset=utf-8', body: txt });
+        it = A.itens.find(x => x.hash === j.hash) || { hash: j.hash, texto: j.transcricao, origem: 'texto', atualizado_em: new Date().toISOString() };
+        A.itens = [it, ...A.itens.filter(x => x.hash !== j.hash)]; A.comp.txt = '';
+        if (!ir) toast('Guardado.');
+        else if (!A.comp.meu) { A.aberto = it.hash; A.foco = null; A.ideia = ''; }
+    } catch (e) { toast('Erro: ' + e.message, 4500); }
+    finally { A.enviando = false; pintarAudios(); }
+    if (it && ir) { const c = $(`.aud[data-h="${it.hash}"]`); if (c) c.scrollIntoView({ block: 'start', behavior: 'smooth' }); }
+    if (it && ir && A.comp.meu) await audAcao('escrever', it);
 }
 async function audEnviar(f) {
     const A = S.aud; if (!A || A.enviando) return;
@@ -1011,17 +1095,69 @@ async function audEnviar(f) {
     finally { A.enviando = false; }
     telaAudios(true);
 }
+// ---------- microfone: grava, transcreve na nuvem (GPT, reserva Gemini) e põe o texto no campo ao lado ----------
+function micCampo(btn) { const c = btn.closest('.camp'); return c && c.querySelector('textarea'); }
+function micSoltar(R) { clearInterval(R.t); try { R.stream.getTracks().forEach(x => x.stop()); } catch (e) { /* ok */ } if (S.aud && S.aud.rec === R) S.aud.rec = null; }
+function micBotao(btn, est, seg) {
+    btn.classList.toggle('on', est === 'gravando'); btn.disabled = est === 'pedindo' || est === 'lendo';
+    btn.innerHTML = est === 'gravando' ? `<b>■ ${Math.floor(seg / 60)}:${pad(seg % 60)}</b>` : est ? '<b>…</b>' : IC_MIC;
+}
+async function micTocar(btn) {
+    const A = S.aud; if (!A) return;
+    if (A.rec) { if (A.rec.btn === btn) { if (A.rec.mr && A.rec.mr.state !== 'inactive') A.rec.mr.stop(); } else audLivre(); return; }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) return toast('Este aparelho não libera o microfone aqui. Use o microfone do teclado.', 4500);
+    const R = A.rec = { btn, stream: null, mr: null, t: null, seg: 0 };
+    micBotao(btn, 'pedindo');
+    try { R.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } }); }
+    catch (e) {
+        A.rec = null; micBotao(btn, '');
+        return toast(e && e.name === 'NotAllowedError' ? 'Microfone não permitido. Toque de novo e escolha Permitir, ou use o microfone do teclado.' : 'O microfone não abriu. Use o microfone do teclado.', 5000);
+    }
+    if (!document.contains(btn)) return micSoltar(R); // saiu da aba enquanto o iPhone pedia a permissão
+    const tipo = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg'].find(t => MediaRecorder.isTypeSupported(t)) || '';
+    const partes = [];
+    try {
+        R.mr = new MediaRecorder(R.stream, tipo ? { mimeType: tipo, audioBitsPerSecond: 64000 } : {});
+        R.mr.ondataavailable = e => { if (e.data && e.data.size) partes.push(e.data); };
+        R.mr.onstop = () => micPronto(R, new Blob(partes, { type: (R.mr.mimeType || tipo || 'audio/mp4').split(';')[0] }));
+        R.mr.start();
+    } catch (e) { micSoltar(R); micBotao(btn, ''); return toast('O microfone não gravou. Feche e abra o app, ou use o microfone do teclado.', 5000); }
+    micBotao(btn, 'gravando', 0);
+    R.t = setInterval(() => {
+        R.seg++;
+        if (!document.contains(btn) || document.hidden) { R.cancelado = !document.contains(btn); if (R.mr.state !== 'inactive') R.mr.stop(); return; }
+        micBotao(btn, 'gravando', R.seg);
+        if (R.seg >= MIC_MAX && R.mr.state !== 'inactive') R.mr.stop();
+    }, 1000);
+}
+async function micPronto(R, blob) {
+    const A = S.aud, btn = R.btn; clearInterval(R.t); try { R.stream.getTracks().forEach(x => x.stop()); } catch (e) { /* ok */ }
+    if (R.cancelado || !document.contains(btn)) { if (A.rec === R) A.rec = null; return; }
+    micBotao(btn, 'lendo');
+    try {
+        if (blob.size < 1000) throw new Error('o microfone não respondeu. Feche e abra o app, ou use o microfone do teclado');
+        const j = await audApi('acao=ditar', { json: true, ct: blob.type || 'audio/mp4', body: blob });
+        const c = micCampo(btn);
+        if (c && document.contains(c)) { c.value = (c.value.trim() ? c.value.replace(/\s+$/, '') + ' ' : '') + j.texto; if (c.oninput) c.oninput(); }
+    } catch (e) { toast('Ditado: ' + e.message, 5000); }
+    finally { if (A.rec === R) A.rec = null; if (document.contains(btn)) micBotao(btn, ''); }
+}
 async function telaAudios(manter) {
     const tela = $('#tela');
-    const A = S.aud = S.aud || { busca: '', tom: '', itens: [], dias: 90, todo: {}, aberto: null, ocup: null, ideia: '', enviando: false };
+    const A = S.aud = S.aud || { busca: '', tom: '', itens: [], dias: 90, todo: {}, aberto: null, foco: null, ocup: null, ideia: '', enviando: false, comp: { meu: false, txt: '' }, corr: {}, undo: {}, mudou: {}, rec: null };
     if (!manter) tela.innerHTML = '<main><div class="vazio">Carregando…</div></main>';
     try {
         const pedida = A.busca;
         const j = await audApi('acao=lista&formato=json&n=40' + (pedida ? '&busca=' + encodeURIComponent(pedida) : ''), { json: true });
         if (S.tab !== 'audios' || pedida !== A.busca) return;
-        A.itens = (j && j.itens) || []; A.dias = (j && j.dias_guarda) || 90;
+        const emUso = A.itens.find(x => x.mexida || x.hash === A.ocup); // não perder uma edição ainda não salva
+        A.itens = ((j && j.itens) || []).map(x => emUso && x.hash === emUso.hash ? emUso : x); A.dias = (j && j.dias_guarda) || 90;
         pintarAudios();
-    } catch (e) { if (S.tab === 'audios') tela.innerHTML = `<main><div class="vazio">Erro: ${esc(e.message)}</div><button class="btns" id="aud-rel">↻ Tentar de novo</button></main>`; const r = $('#aud-rel'); if (r) r.onclick = () => telaAudios(); }
+    } catch (e) {
+        if (S.tab !== 'audios') return;
+        if (manter && A.itens.length) return toast('Erro: ' + e.message, 4000);
+        tela.innerHTML = `<main><div class="vazio">Erro: ${esc(e.message)}</div><button class="btns" id="aud-rel">↻ Tentar de novo</button></main>`; const r = $('#aud-rel'); if (r) r.onclick = () => telaAudios();
+    }
 }
 async function telaConsulta() {
     const tela = $('#tela'); tela.innerHTML = '<main><div class="vazio">Carregando…</div></main>';
