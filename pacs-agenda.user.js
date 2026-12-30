@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PACS LADI - Agenda Operacional Master
 // @namespace    http://tampermonkey.net/
-// @version      9.14.0
+// @version      9.15.0
 // @description  Agenda integrada ao PACS (chegada pela hora da ficha, atendimento pela chegada das imagens, encaixe automático, contagem de pacientes/procedimentos), vagas da escala × agenda (com reconstrução do histórico da Prefeitura: planilha × PACS), painel financeiro pela produção, aba de saídas e anotações por paciente, sincronização Supabase blindada (fila offline, URL/chave saneadas, erros visíveis), LOGIN por e-mail/senha (Supabase Auth, sessão renovada sozinha), IA pela nuvem (chaves só no Supabase, com as chaves locais de reserva), TEMPO REAL entre os computadores (Realtime, com polling de reserva), envio forçado de todo o histórico local, Analytics de No-Show e espera pelas views da nuvem, No-Show por convênio e por horário, Dark Mode, Zoom, OCR de prints/PDF com Claude (Gemini reserva), importação automática da planilha da Prefeitura e Consulta de escalas/POPs.
 // @author       Dr. Gabriel Gaspar
 // @match        *://pacs.ladi.org.br/*
@@ -2013,6 +2013,10 @@
     //   e ainda pendente → status 'cancelado' (Prefeitura). PDF só sinaliza (IA pode errar).
     // =====================================================================
     const ORIGEM_PREF = 'prefeitura_planilha', ORIGEM_PDF = 'spdata_pdf';
+    // v9.15 — linha da Prefeitura que entrou com o ano corrigido por nós. Marca própria: a rotina da noite
+    // só cancela 'prefeitura_planilha', então não desfaz a correção. Volta ao normal quando a planilha for corrigida.
+    const ORIGEM_PREF_ANO = 'prefeitura_ano_corrigido';
+    const familiaOrigem = o => (o === ORIGEM_PREF_ANO ? ORIGEM_PREF : o);
     const chaveLinha = r => `${r.data_agenda}|${normalizeTime(r.hora)}|${normText(r.paciente)}|${normText(r.exame)}`;
     const chaveSlot = r => `${r.data_agenda}|${normalizeTime(r.hora)}|${normText(r.paciente)}`;
 
@@ -2030,34 +2034,36 @@
         return [...m.values()].map(g => { const { _partes, _qtdFixa, ...r } = g; return { ...r, exame: _partes.join(' + ') || 'NÃO INFORMADO', qtd_exames: _qtdFixa != null ? _qtdFixa : Math.max(1, _partes.length) }; });
     }
 
-    async function sincronizarOrigem(origem, ini, fim, novosBrutos, { cancelarAusentes = false, sinalizarAusentes = true, datas = null } = {}) {
+    async function sincronizarOrigem(origem, ini, fim, novosBrutos, { cancelarAusentes = false, sinalizarAusentes = true, datas = null, proteger = null } = {}) {
         const novos = agruparPorHorario(novosBrutos);
         const exist = await requestSupabase(`${TABLE}?data_agenda=gte.${ini}&data_agenda=lte.${fim}&select=id,data_agenda,hora,paciente,nome_origem,exame,exame_origem,status,origem,removido_origem_em,obs,qtd_exames&limit=10000`, 'GET');
         // v8.7.2 — linha renomeada para o nome do PACS casa pelo nome original da origem
         // v9.9 — idem para o exame preenchido pelo PACS (origem "NÃO INFORMADO")
         const lista = (Array.isArray(exist) ? exist : []).map(r => ({ ...r, paciente: r.nome_origem || r.paciente, exame: r.exame_origem || r.exame }));
         const mapa = new Map(lista.map(r => [chaveLinha(r), r]));
-        const slotsOutra = new Set(lista.filter(r => r.origem !== origem).map(chaveSlot));
+        const slotsOutra = new Set(lista.filter(r => familiaOrigem(r.origem) !== origem).map(chaveSlot));
         const novosK = new Set(novos.map(chaveLinha));
         const agora = new Date().toISOString();
         const inserir = [], patches = [];
-        const rel = { novos: [], saiu: [], voltou: [], outraOrigem: 0, total: novos.length };
+        const rel = { novos: [], saiu: [], voltou: [], outraOrigem: 0, protegidos: 0, total: novos.length };
         novos.forEach(n => {
             const e = mapa.get(chaveLinha(n));
             if (!e) {
                 if (slotsOutra.has(chaveSlot(n))) { rel.outraOrigem++; return; }
                 inserir.push(n); rel.novos.push(n); return;
             }
-            if (e.origem !== origem) return;
+            if (familiaOrigem(e.origem) !== origem) return;
             const p = {};
+            if (origem === ORIGEM_PREF && e.origem !== n.origem) p.origem = n.origem; // ano corrigido por nós ↔ planilha já corrigida
             if (e.removido_origem_em) { p.removido_origem_em = null; if (e.status === 'cancelado') p.status = 'pendente'; rel.voltou.push(n); }
             if ((e.obs || null) !== (n.obs || null)) p.obs = n.obs || null;
             if ((e.qtd_exames || 1) !== (n.qtd_exames || 1)) p.qtd_exames = n.qtd_exames || 1;
             if (Object.keys(p).length) patches.push([e.id, p]);
         });
         if (sinalizarAusentes) {
-            lista.filter(e => e.origem === origem && !novosK.has(chaveLinha(e)) && !e.removido_origem_em && (!datas || datas.has(e.data_agenda)))
+            lista.filter(e => familiaOrigem(e.origem) === origem && !novosK.has(chaveLinha(e)) && !e.removido_origem_em && (!datas || datas.has(e.data_agenda)))
                 .forEach(e => {
+                    if (proteger && proteger(e)) { rel.protegidos++; return; }
                     const p = { removido_origem_em: agora };
                     if (cancelarAusentes && (e.status === 'pendente' || !e.status)) p.status = 'cancelado';
                     patches.push([e.id, p]); rel.saiu.push(e);
@@ -2153,6 +2159,74 @@
         return t;
     }
 
+    // v9.15 — data digitada errada na planilha (ex.: 06/01/2026 no lugar de 06/01/2027, na virada do ano).
+    // Referência = linhas em que o dia da semana escrito bate com a data. As outras:
+    //  • data em ordem com as vizinhas → vale como está (só o dia da semana foi digitado errado);
+    //  • outro ano em que o dia da semana bate E a data fica em ordem → usa esse ano e avisa;
+    //  • senão → duvidosa: avisa e não cancela quem já estava na agenda.
+    const DIAS_PLAN = ['DOM', 'SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SAB'];
+    const isoValida = (a, m, d) => {
+        const x = new Date(Date.UTC(a, m - 1, d));
+        return x.getUTCFullYear() === a && x.getUTCMonth() === m - 1 && x.getUTCDate() === d ? x.toISOString().slice(0, 10) : null;
+    };
+    const diaPlan = iso => DIAS_PLAN[new Date(iso + 'T12:00:00Z').getUTCDay()];
+
+    function lerPlanilhaPrefeitura(csv, hoje) {
+        const LIMITE = 45 * 864e5; // sem vizinha de um dos lados, a data não pode estar a mais de 45 dias da outra
+        const L = parseCSV(csv).map((c, i) => {
+            const bruta = String(c[0] || '').trim();
+            const m = bruta.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+            const dow = normText(c[2]).normalize('NFD').replace(/[\u0300-\u036f]/g, '').slice(0, 3);
+            const data = m ? isoValida(+m[3], +m[2], +m[1]) : null;
+            return { c, linha: i + 1, bruta, m, data, dow, ref: !!data && diaPlan(data) === dow };
+        });
+        let v = null;
+        L.forEach(l => { l.ant = v; if (l.ref) v = l.data; });
+        v = null;
+        for (let i = L.length - 1; i >= 0; i--) { L[i].prox = v; if (L[i].ref) v = L[i].data; }
+        const perto = (a, b) => Math.abs(new Date(a) - new Date(b)) <= LIMITE;
+        const emOrdem = (d, l) => (!l.ant || d >= l.ant) && (!l.prox || d <= l.prox) && ((l.ant && l.prox) || !(l.ant || l.prox) || perto(d, l.ant || l.prox));
+
+        const linhas = [], duvidosas = [], grupos = new Map();
+        let fim = hoje;
+        L.forEach(l => {
+            const paciente = normText(l.c[3]), proc = normText(l.c[7]);
+            if (!l.bruta || !paciente || !proc || /VER E-?SUS/.test(paciente)) return; // horário vago/bloqueado
+            const hora = normalizeTime(l.c[1]);
+            let data = l.data, origem = ORIGEM_PREF;
+            if (!l.ref && !(data && emOrdem(data, l))) {
+                const outro = l.m ? [+l.m[3] + 1, +l.m[3] - 1].map(a => isoValida(a, +l.m[2], +l.m[1])).find(d => d && diaPlan(d) === l.dow && emOrdem(d, l)) : null;
+                if (outro) { data = outro; origem = ORIGEM_PREF_ANO; }
+                else if (l.prox ? l.prox >= hoje : l.ant && l.ant >= hoje) { // só o que é da agenda atual, não o histórico
+                    duvidosas.push({ linha: l.linha, bruta: l.bruta, dm: l.data ? l.data.slice(5) : null, quem: hora + '|' + paciente });
+                }
+            }
+            if (!data || data < hoje) return;
+            if (data > fim) fim = data;
+            if (origem === ORIGEM_PREF_ANO) {
+                const g = grupos.get(data) || { de: l.bruta, para: data, ini: l.linha, fim: l.linha, n: 0 };
+                g.fim = l.linha; g.n++; grupos.set(data, g);
+            }
+            linhas.push(toCloudRow({
+                hora, tipo: 'Prefeitura', convenio: 'PREFEITURA', paciente, exame: exameDaPlanilha(proc, data, hora),
+                status: 'pendente', origem, obs: obsDaPlanilha(l.c[8])
+            }, data));
+        });
+        const dms = new Set(duvidosas.map(d => d.dm).filter(Boolean)), quem = new Set(duvidosas.map(d => d.quem));
+        const proteger = e => dms.has(e.data_agenda.slice(5)) || quem.has(normalizeTime(e.hora) + '|' + normText(e.paciente));
+        return { linhas, fim, corrigidas: [...grupos.values()], duvidosas, proteger };
+    }
+
+    function avisoDatasPrefeitura(corrigidas, duvidosas, protegidos) {
+        let t = '';
+        if (corrigidas.length) t += `\n\n📅 ANO CORRIGIDO (digitado errado na planilha; peça à Prefeitura para acertar):\n` +
+            corrigidas.map(g => `${g.de} → ${fmtBR(g.para)} (${g.ini === g.fim ? `linha ${g.ini}` : `linhas ${g.ini} a ${g.fim}`}, ${g.n} paciente${g.n > 1 ? 's' : ''})`).join('\n');
+        if (duvidosas.length) t += `\n\n❗ CONFERIR NA PLANILHA — data que não dá para confirmar (a data não foi corrigida):\n` +
+            duvidosas.slice(0, 8).map(d => `linha ${d.linha}: ${d.bruta}`).join('\n') + (duvidosas.length > 8 ? `\n… e mais ${duvidosas.length - 8}` : '') +
+            (protegidos ? `\nPor isso ${protegidos} paciente(s) que já estava(m) na agenda não foi(ram) cancelado(s).` : '');
+        return t;
+    }
+
     async function importarPrefeitura() {
         if (!getSupabaseConfig()) return alert('Configure a nuvem (⚙️ API) primeiro.');
         const btn = document.getElementById('btnImportPref');
@@ -2164,28 +2238,14 @@
             if (!id || !gid) throw new Error('Planilha da Prefeitura não configurada na nuvem (agenda_config).');
             const csv = await baixarTexto(`https://docs.google.com/spreadsheets/d/${encodeURIComponent(id)}/export?format=csv&gid=${encodeURIComponent(gid)}`);
             const hoje = getTodayIso();
-            let fim = hoje;
-            const linhas = [];
-            parseCSV(csv).forEach(c => {
-                const m = String(c[0] || '').trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
-                if (!m) return;
-                const data = `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
-                if (data < hoje) return;
-                if (data > fim) fim = data;
-                const paciente = normText(c[3]), proc = normText(c[7]);
-                if (!paciente || !proc || /VER E-?SUS/.test(paciente)) return; // horário vago/bloqueado
-                const hora = normalizeTime(c[1]);
-                linhas.push(toCloudRow({
-                    hora, tipo: 'Prefeitura', convenio: 'PREFEITURA', paciente, exame: exameDaPlanilha(proc, data, hora),
-                    status: 'pendente', origem: ORIGEM_PREF, obs: obsDaPlanilha(c[8])
-                }, data));
-            });
+            const { linhas, fim, corrigidas, duvidosas, proteger } = lerPlanilhaPrefeitura(csv, hoje);
             if (!linhas.length) throw new Error('Nenhum agendamento a partir de hoje foi encontrado na aba USG HAMC.');
-            const rel = await sincronizarOrigem(ORIGEM_PREF, hoje, fim, linhas, { cancelarAusentes: true });
+            const rel = await sincronizarOrigem(ORIGEM_PREF, hoje, fim, linhas, { cancelarAusentes: true, proteger });
             localStorage.setItem('agenda_pref_ultima_sync', new Date().toISOString());
             const datas = [...new Set(linhas.map(l => l.data_agenda))];
             await recarregarAposImportar(datas);
             alert(relatorioSync(`📥 Prefeitura sincronizada — ${fmtBR(hoje)} a ${fmtBR(fim)}`, rel,
+                avisoDatasPrefeitura(corrigidas, duvidosas, rel.protegidos) +
                 `\n\nCancelados aqui = pacientes que saíram da planilha (use "Chegou" se aparecerem).`));
         } catch (e) {
             alert('Não foi possível sincronizar a Prefeitura: ' + e.message);
@@ -3300,8 +3360,8 @@
             // v9.10.2 — o vínculo manual já existia no clique do selo, mas nada indicava; agora o selo mostra 🔗 (também no encaixe lançado à mão)
             else badges += `<span class="badge-base badge-enc" data-action="fundir" data-id="${escapeHtml(item.id)}" style="cursor:pointer;" title="${origemTxt}. Clique para VINCULAR a um paciente da agenda (é a mesma pessoa).">ENCAIXE 🔗</span>`;
         }
-        if (item.nomeOrigem && normName(item.nomeOrigem) !== normName(item.paciente)) badges += `<span class="badge-base badge-nome" title="Na ${item.origem === 'prefeitura_planilha' ? 'planilha da Prefeitura' : item.origem === 'spdata_pdf' ? 'agenda do SPDATA' : 'origem'} estava: ${escapeHtml(item.nomeOrigem)}">≈</span>`;
-        if (item.removidoOrigemEm && item.status !== 'cancelado') badges += `<span class="badge-base badge-saiu" title="Não veio mais na ${item.origem === 'prefeitura_planilha' ? 'planilha da Prefeitura' : 'importação mais recente'} (${fmtBR(String(item.removidoOrigemEm).slice(0, 10))}). Confirme se o paciente foi desmarcado.">⚠ SAIU</span>`;
+        if (item.nomeOrigem && normName(item.nomeOrigem) !== normName(item.paciente)) badges += `<span class="badge-base badge-nome" title="Na ${familiaOrigem(item.origem) === ORIGEM_PREF ? 'planilha da Prefeitura' : item.origem === 'spdata_pdf' ? 'agenda do SPDATA' : 'origem'} estava: ${escapeHtml(item.nomeOrigem)}">≈</span>`;
+        if (item.removidoOrigemEm && item.status !== 'cancelado') badges += `<span class="badge-base badge-saiu" title="Não veio mais na ${familiaOrigem(item.origem) === ORIGEM_PREF ? 'planilha da Prefeitura' : 'importação mais recente'} (${fmtBR(String(item.removidoOrigemEm).slice(0, 10))}). Confirme se o paciente foi desmarcado.">⚠ SAIU</span>`;
         if (urgEfetivo(item)) badges += `<span class="badge-base badge-urg" data-action="urg" data-id="${escapeHtml(item.id)}" title="Exame em caráter de urgência (${escapeHtml({ sus: 'regra: SUS hospitalar', pacs: 'marcado no PACS', manual: 'marcado à mão' }[item.urgenteFonte] || 'regra: SUS hospitalar')}). Clique para retirar.">🚨 URG${setorEfetivo(item) ? ' · ' + escapeHtml(setorEfetivo(item)) : ''}</span>`;
         if (item.pacsPacienteId > 0) badges += `<span class="badge-base badge-pacs" data-action="unlink" data-id="${escapeHtml(item.id)}" title="Vinculado ao PACS — ficha ${fmtHM(item.chegouEm)}${item.imagemEm ? ', imagens ' + fmtHM(item.imagemEm) : ''}. Clique para desfazer o vínculo.">🔗 ${fmtHM(item.chegouEm)}</span>`;
 
